@@ -63,10 +63,10 @@ export default function StyleEditor({ data, perform, busy }) {
   const [open, setOpen] = useState(null);
   const [removing, setRemoving] = useState(null);
   useEffect(() => { if (open && !data.styles[open]) setOpen(null); }, [data, open]);
-  if (open && data.styles[open]) return <Editor key={open} id={open} style={data.styles[open]} close={() => setOpen(null)} busy={busy} save={async (payload) => { if (await perform('page_style', payload, 'Style saved')) setOpen(null); }} />;
+  if (open && data.styles[open]) return <Editor key={open} id={open} style={data.styles[open]} close={() => setOpen(null)} busy={busy} save={async (payload) => { if (await perform('styles.edit', payload, 'Style saved')) setOpen(null); }} />;
   const ids = [...new Set([...(data.style_order || []), ...Object.keys(data.styles || {})])].filter((id) => data.styles[id]);
-  return <Stack><Modal opened={removing !== null} onClose={() => setRemoving(null)} centered title="Remove custom style"><Stack><Text>Remove this style? Layouts using it will need a new style.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRemoving(null)}>Cancel</Button><Button color="red" onClick={() => { const id = removing; setRemoving(null); perform('page_style', { operation: 'remove', id }, 'Style removed'); }}>Remove</Button></Group></Stack></Modal>
-    <Group justify="space-between"><Title order={3}>Custom layout styles</Title><Button loading={busy} onClick={() => perform('page_style', { operation: 'add' }, 'Style added')}>Add style</Button></Group>
+  return <Stack><Modal opened={removing !== null} onClose={() => setRemoving(null)} centered title="Remove custom style"><Stack><Text>Remove this style? Layouts using it will need a new style.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRemoving(null)}>Cancel</Button><Button color="red" onClick={() => { const id = removing; setRemoving(null); perform('styles.edit', { operation: 'remove', id }, 'Style removed'); }}>Remove</Button></Group></Stack></Modal>
+    <Group justify="space-between"><Title order={3}>Custom layout styles</Title><Button loading={busy} onClick={() => perform('styles.edit', { operation: 'add' }, 'Style added')}>Add style</Button></Group>
     {ids.length === 0 && <Text c="dimmed">No custom styles yet.</Text>}
     {ids.map((id) => <Paper key={id} withBorder p="md"><Group justify="space-between"><div><Text fw={600}>{data.styles[id].name || id}</Text><Text size="xs" c="dimmed">{(data.styles[id].elements || []).length} elements</Text></div><Group><Button variant="light" onClick={() => setOpen(id)}>Edit</Button><Button color="red" variant="light" onClick={() => setRemoving(id)}>Remove</Button></Group></Group></Paper>)}
   </Stack>;

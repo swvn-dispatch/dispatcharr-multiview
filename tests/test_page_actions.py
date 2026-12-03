@@ -14,22 +14,22 @@ class PageActionTests(unittest.TestCase):
         self.addCleanup(self.load.stop); self.addCleanup(self.save.stop)
 
     def test_data_excludes_unrelated_settings(self):
-        result = page_actions.run('page_data', {}, self.context)
+        result = page_actions.run('styles.list', {}, self.context)
         self.assertNotIn('secret', result)
         self.assertEqual(result['styles'], {})
 
     def test_invalid_stream(self):
         with self.assertRaises(ValueError):
-            page_actions.run('page_stream_command', {'command': 'reload', 'layout': '../unsafe'}, self.context)
+            page_actions.run('streams.command', {'command': 'reload', 'layout': '../unsafe'}, self.context)
 
     def test_style_save_preserves_existing_background(self):
         self.settings['multiview_custom_layouts'] = {'abc12345': {'name': 'Old', 'background_image': 'saved.png', 'elements': []}}
         self.settings['multiview_custom_layouts_order'] = ['abc12345']
         elements = [{'id': 'tile', 'type': 'static', 'x': 0, 'y': 0, 'w': 1, 'h': 1, 'valign': 'center', 'halign': 'center'}]
-        result = page_actions.run('page_style', {'operation': 'save', 'id': 'abc12345', 'name': 'New', 'elements': elements}, self.context)
+        result = page_actions.run('styles.edit', {'operation': 'save', 'id': 'abc12345', 'name': 'New', 'elements': elements}, self.context)
         self.assertEqual(result['_dispatcharr'], {'refresh': 'ui'})
         update = self.saved.call_args.args[0]
         self.assertEqual(update['multiview_custom_layouts']['abc12345']['background_image'], 'saved.png')
         self.assertEqual(update['multiview_custom_layouts']['abc12345']['elements'], elements)
         with self.assertRaises(ValueError):
-            page_actions.run('page_style', {'operation': 'save', 'id': 'abc12345', 'name': 'New', 'elements': [{**elements[0], 'w': 2}]}, self.context)
+            page_actions.run('styles.edit', {'operation': 'save', 'id': 'abc12345', 'name': 'New', 'elements': [{**elements[0], 'w': 2}]}, self.context)

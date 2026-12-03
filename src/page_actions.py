@@ -11,10 +11,10 @@ from . import config
 def run(action, params, context):
     if not isinstance(params, dict):
         raise ValueError('Expected an object')
-    if action == 'page_data':
+    if action == 'styles.list':
         settings = config.load_settings()
         return {'styles': settings.get('multiview_custom_layouts', {}), 'style_order': settings.get('multiview_custom_layouts_order', [])}
-    if action == 'page_style':
+    if action == 'styles.edit':
         settings = config.load_settings()
         styles = dict(settings.get('multiview_custom_layouts') or {})
         order = list(settings.get('multiview_custom_layouts_order') or styles)
@@ -61,9 +61,9 @@ def run(action, params, context):
             raise ValueError('Unknown style operation')
         config.update_settings({'multiview_custom_layouts': styles, 'multiview_custom_layouts_order': order})
         return {'status': 'ok', 'id': style_id, '_dispatcharr': {'refresh': 'ui'}}
-    if action in ('page_streams', 'page_stream_command'):
-        command = {'command': 'list'} if action == 'page_streams' else {'command': params.get('command'), 'layout': params.get('layout'), 'channel': params.get('channel')}
-        if action == 'page_stream_command' and (command['command'] not in ('reload', 'reconnect') or not isinstance(command['layout'], str) or not re.fullmatch(r'[0-9a-f]{8}', command['layout'])):
+    if action in ('streams.list', 'streams.command'):
+        command = {'command': 'list'} if action == 'streams.list' else {'command': params.get('command'), 'layout': params.get('layout'), 'channel': params.get('channel')}
+        if action == 'streams.command' and (command['command'] not in ('reload', 'reconnect') or not isinstance(command['layout'], str) or not re.fullmatch(r'[0-9a-f]{8}', command['layout'])):
             raise ValueError('Invalid stream command')
         conn = http.client.HTTPConnection('127.0.0.1', 9292, timeout=5)
         try:

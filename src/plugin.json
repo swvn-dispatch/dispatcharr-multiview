@@ -59,30 +59,6 @@
       "button_variant": "outline",
       "button_color": "orange",
       "async": true
-    },
-    {
-      "id": "page_data",
-      "label": "Load page data",
-      "description": "Used by the Multiview plugin pages.",
-      "hidden": true
-    },
-    {
-      "id": "page_streams",
-      "label": "List active multiviews",
-      "description": "Used by the Multiview plugin pages.",
-      "hidden": true
-    },
-    {
-      "id": "page_stream_command",
-      "label": "Control an active multiview",
-      "description": "Used by the Multiview plugin pages.",
-      "hidden": true
-    },
-    {
-      "id": "page_style",
-      "label": "Edit custom styles",
-      "description": "Used by the Multiview plugin pages.",
-      "hidden": true
     }
   ],
   "discord_thread": "https://discord.com/channels/1340492560220684331/1509200002407465001",

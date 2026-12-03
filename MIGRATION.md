@@ -13,26 +13,24 @@ retain the Multiview streaming backend. Native Dispatcharr plugin configuration
 continues to manage global settings and Multiview layouts. Plugin pages provide
 custom style editing and active stream controls.
 
-The installable experimental ZIP is in Downloads as
-`multiview-plugin-pages-experiment.zip`. This document is in the source folder,
-not in that ZIP, which contains the plugin files from `src/`.
+The experiment is maintained on the `feat/plugin-pages` branch. Run
+`./package.sh` from the repository root to create an installable ZIP. This
+document is not included in that ZIP, which contains files from `src/`.
 
 ## Dispatcharr requirements
 
 The experiment requires a Dispatcharr build containing:
 
 1. Plugin frontend contract 1, including sandboxed iframe rendering, local JSX
-   modules, the `ui.runAction()` and `ui.notify()` bridge, and plugin sidebar
+   modules, the `ui.request()`, `ui.runAction()`, and `ui.notify()` bridge, and plugin sidebar
    navigation.
-2. Hidden action metadata support, so page-only actions do not appear as
-   buttons in the native Overview. Hiding is presentation only, not access
-   control.
+2. The plugin-scoped page command bridge and worker handler.
 3. The `dynamic_fields` manifest opt-in, which makes saved custom styles appear
    in the native configuration without reloading the plugin service.
 
 The manifest still says `min_dispatcharr_version: v0.34.0`, but that version
 number alone does not guarantee these experimental features. An older build may
-ignore the frontend, expose the hidden actions, or fail to refresh style
+ignore the frontend, lack the command bridge, or fail to refresh style
 options. Use a build containing the relevant plugin-page changes.
 
 Enable Multiview and acknowledge the inferred `plugin_frontend` capability.
@@ -46,7 +44,7 @@ safe to install.
 | Area | Original project | Experimental copy |
 | --- | --- | --- |
 | Dashboard | Separate React/Mantine PWA on the Multiview HTTP service | Raw JSX pages hosted inside Dispatcharr |
-| Authentication | Separate dashboard login, tokens, and dashboard HTTP API | Existing Dispatcharr authentication and declared action bridge |
+| Authentication | Separate dashboard login, tokens, and dashboard HTTP API | Existing Dispatcharr authentication and plugin command bridge |
 | Configuration | Dashboard controls plus native plugin settings | Native plugin settings for global settings, layout definitions, and channel selection |
 | Custom styles | Dashboard style builder | Plugin page with a simplified interactive style editor |
 | Active streams | Dashboard modal with polling and stream controls | Plugin page with polling and stream controls |
@@ -62,8 +60,7 @@ safe to install.
 - `streams`: the **Active Multiviews** page.
 - `dynamic_fields: true`: requests fresh dynamic native configuration fields
   when Dispatcharr lists the plugin.
-- Four hidden page actions: `page_data`, `page_style`, `page_streams`, and
-  `page_stream_command`.
+- A `handle_ui_request` method for page commands. These are not manifest actions.
 
 The entry receives `{ page, ui }`. `React` and Mantine are supplied by the
 host. The page imports only plugin-local JSX and JavaScript modules; it does
@@ -72,7 +69,7 @@ inferred from the manifest's frontend declaration.
 
 ## Frontend files
 
-- `src/ui/App.jsx` chooses the current page, calls the action bridge, reports
+- `src/ui/App.jsx` chooses the current page, calls the command bridge, reports
   errors, and renders active streams.
 - `src/ui/StyleEditor.jsx` implements the custom style list and editor.
 - `src/ui/styleResolve.js` contains the existing pure geometry resolution
@@ -81,7 +78,7 @@ inferred from the manifest's frontend declaration.
 The host renders pages in an opaque-origin iframe. The frontend does not use a
 Dispatcharr token or call the old HTTP dashboard API directly. Actions are
 still subject to Dispatcharr's authentication, authorization, and declared
-manifest action checks.
+frontend capability checks. Declared actions remain separately available.
 
 ### Custom layout editor
 
@@ -92,7 +89,7 @@ row direction, and an optional maximum tile count. A preview resolves a chosen
 channel count using the shared geometry logic. Edits are saved explicitly;
 canceling leaves the stored style unchanged.
 
-The style action validates element types, geometry, alignment, maximum counts,
+The style command validates element types, geometry, alignment, maximum counts,
 and basic size limits before saving. Existing style-level metadata, including
 an existing `background_image` reference, is preserved when a style is edited.
 A style with no elements is not offered as a selectable layout style by the
@@ -113,7 +110,7 @@ clears its timer on unmount. A local in-flight guard avoids overlapping page
 snapshot requests. A reload or reconnect is a request, not proof that playback
 has recovered.
 
-Polling uses a synchronous, read-only plugin action. Each request goes through
+Polling uses a synchronous, read-only plugin command. Each request goes through
 the plugin worker, so this is not a server push subscription and does not
 create a new task subscription system. A worker timeout does not cancel work
 already running on the server.
@@ -124,12 +121,12 @@ already running on the server.
 
 | Action | Purpose |
 | --- | --- |
-| `page_data` | Return custom styles and their stored order. |
-| `page_style` | Add, save, or remove a custom style. |
-| `page_streams` | Request an active stream snapshot from the service. |
-| `page_stream_command` | Request a layout reload or channel reconnect. |
+| `styles.list` | Return custom styles and their stored order. |
+| `styles.edit` | Add, save, or remove a custom style. |
+| `streams.list` | Request an active stream snapshot from the service. |
+| `streams.command` | Request a layout reload or channel reconnect. |
 
-`src/__init__.py` dispatches these actions to `page_actions.py`. `page_style`
+`src/__init__.py` dispatches these commands from `handle_ui_request` to `page_actions.py`. `styles.edit`
 uses the existing configuration storage functions and returns the existing
 `_dispatcharr.refresh: ui` directive after a successful change. Dispatcharr then
 fetches plugin metadata again. With `dynamic_fields: true`, the plugin's
@@ -138,9 +135,9 @@ style selector to include saved custom styles without restarting the service.
 The Dispatcharr refresh behavior is opt-in for each plugin; other plugins
 continue using their cached discovery-time fields.
 
-The Multiview service lives in a different process from the plugin action
+The Multiview service lives in a different process from the plugin command
 worker. `src/server.py` therefore has a narrow `/internal/page-streams`
-endpoint used by the two stream actions over loopback. It accepts only the
+endpoint used by the two stream commands over loopback. It accepts only the
 supported commands and validates layout IDs and channel indices. The route is
 loopback-only, accepts JSON POST requests, and rejects requests carrying an
 `Origin` header. It is not a general browser-facing API or broker.
@@ -182,23 +179,23 @@ the dashboard does not mean the plugin no longer needs its managed service,
 - The experiment does not reproduce the PWA's separate login, offline/PWA
   behavior, backup import/export, drag-and-drop layout ordering, or the full
   original style-builder feature set.
-- Hidden actions are callable through the authenticated plugin action API;
-  they must not be treated as private endpoints or a security boundary.
+- Commands are callable through the authenticated plugin command API; they
+  must not be treated as private endpoints or a security boundary.
 - The copied `package.sh` packages `src/` directly and no longer builds the
-  dashboard. The Downloads ZIP was also rebuilt directly from `src/`.
+  dashboard.
 
 ## Validation performed
 
 - The experimental Python unit suite passed 184 tests, with 7 skipped, after
   the page and polling changes.
 - A headless Chromium fixture loaded the real plugin iframe runtime with mocked
-  action responses, opened the custom editor, saved a style with two elements,
+  command responses, opened the custom editor, saved a style with two elements,
   and verified that the active-stream page refreshed on its timer.
 - Dispatcharr's installer accepted an earlier build of the experimental ZIP;
   the latest ZIP was rebuilt from the current source and checked for archive
   integrity.
 - Focused Dispatcharr tests cover opt-in dynamic field rebuilding, the cached
-  fallback, manifest field policies, and the existing action bridge.
+  fallback, manifest field policies, and the plugin command bridge.
 - Full integration with a live Dispatcharr database, Redis, Celery worker,
   managed Multiview service, and real streams has not been verified in this
   environment. PostgreSQL and Redis were unavailable during validation.

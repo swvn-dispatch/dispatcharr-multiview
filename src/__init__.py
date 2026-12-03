@@ -212,9 +212,10 @@ class Plugin:
 
     # Action dispatcher
 
+    def handle_ui_request(self, command: str, params: dict, context: dict):
+        return _load_submodule("page_actions").run(command, params, context)
+
     def run(self, action: str, params: dict, context: dict):
-        if action in {"page_data", "page_streams", "page_stream_command", "page_style"}:
-            return _load_submodule("page_actions").run(action, params, context)
         if action == "refresh_ui":
             return {"status": "success", "message": "Refreshing plugin settings", "_dispatcharr": {"refresh": "ui"}}
         if action == "generate_m3u":

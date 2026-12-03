@@ -21,12 +21,11 @@ class ManifestActionTests(unittest.TestCase):
         self.assertEqual(src.Plugin.actions, manifest["actions"])
         self.assertEqual(
             {action["id"] for action in manifest["actions"]},
-            {"refresh_ui", "generate_m3u", "reload_active_multiviews", "install_pyav", "sample_diagnostics", "page_data", "page_streams", "page_stream_command", "page_style", "page_style"},
+            {"refresh_ui", "generate_m3u", "reload_active_multiviews", "install_pyav", "sample_diagnostics"},
         )
-        self.assertEqual(len(manifest["actions"]), 9)
+        self.assertEqual(len(manifest["actions"]), 5)
         self.assertEqual([action["id"] for action in manifest["actions"]], [
             "refresh_ui", "generate_m3u", "reload_active_multiviews", "install_pyav", "sample_diagnostics",
-            "page_data", "page_streams", "page_stream_command", "page_style",
         ])
         actions = {action["id"]: action for action in manifest["actions"]}
         self.assertEqual(actions["refresh_ui"]["label"], "Refresh Settings")
