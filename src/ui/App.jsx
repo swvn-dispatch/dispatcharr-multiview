@@ -34,7 +34,7 @@ export default function App({ page, ui }) {
     load();
     if (page !== 'streams') return () => { mounted.current = false; };
     const refresh = () => { if (!document.hidden) load(); };
-    const timer = setInterval(refresh, 30000);
+    const timer = setInterval(refresh, 5000);
     document.addEventListener('visibilitychange', refresh);
     return () => { mounted.current = false; clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
   }, [page, load]);
@@ -45,7 +45,7 @@ export default function App({ page, ui }) {
     finally { setBusy(false); }
   }
   return <Stack gap="lg">
-    <Group justify="space-between"><div><Title order={2}>Multiview</Title><Text c="dimmed" size="sm">{page === 'styles' ? 'Custom layout editor' : 'Active multiviews (refreshes every 30 seconds)'}</Text></div>
+    <Group justify="space-between"><div><Title order={2}>Multiview</Title><Text c="dimmed" size="sm">{page === 'styles' ? 'Custom style editor' : 'Active multiviews (refreshes every 5 seconds)'}</Text></div>
       <Button variant="default" onClick={load} loading={busy}>Refresh page</Button></Group>
     {error && <Alert color="red" title="Multiview error" withCloseButton onClose={() => setError('')}>{error}</Alert>}
     {page === 'streams' ? streams === null ? <Loader /> : streams.length === 0 ? <Text c="dimmed">No active multiviews.</Text> : streams.map((stream) => <Paper key={stream.n} withBorder p="md"><Stack>

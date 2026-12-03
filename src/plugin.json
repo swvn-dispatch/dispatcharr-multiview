@@ -69,7 +69,7 @@
     "pages": [
       {
         "id": "styles",
-        "label": "Layout Editor",
+        "label": "Style Editor",
         "icon": "sliders"
       },
       {

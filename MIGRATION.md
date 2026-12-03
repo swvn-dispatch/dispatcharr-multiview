@@ -56,7 +56,7 @@ safe to install.
 `src/plugin.json` keeps manifest version 2 and declares:
 
 - `frontend.entry`: `ui/App.jsx`.
-- `styles`: the **Layout Editor** page.
+- `styles`: the **Style Editor** page.
 - `streams`: the **Active Multiviews** page.
 - `dynamic_fields: true`: requests fresh dynamic native configuration fields
   when Dispatcharr lists the plugin.
@@ -104,7 +104,7 @@ to add, replace, preview, or remove them in the editor.
 ### Active multiviews
 
 The page lists active layouts and their channels. It can request a layout
-reload or a specific channel reconnect. It refreshes every 30 seconds while
+reload or a specific channel reconnect. It refreshes every 5 seconds while
 the browser tab is visible, refreshes when the tab becomes visible again, and
 clears its timer on unmount. A local in-flight guard avoids overlapping page
 snapshot requests. A reload or reconnect is a request, not proof that playback

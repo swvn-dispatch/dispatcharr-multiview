@@ -21,9 +21,9 @@ This project is maintained in my spare time. If it's saved you some headaches, a
 This experimental version uses Dispatcharr plugin pages instead of a separate
 web dashboard. It requires a Dispatcharr build with plugin UI contract 1.
 Enable the plugin and acknowledge its plugin frontend capability. Use the
-Layout Editor and Active Multiviews pages in the plugin sidebar. Use the
+Style Editor and Active Multiviews pages in the plugin sidebar. Use the
 native plugin configuration for global settings and multiview layouts. Active
-multiviews refresh every 30 seconds while the page is visible. After
+multiviews refresh every 5 seconds while the page is visible. After
 changing layouts, regenerate the M3U and EPG.
 
 The layout editor supports custom static tiles, rows, grids, positioning,
