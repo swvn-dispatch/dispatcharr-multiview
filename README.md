@@ -90,7 +90,7 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 
 **Channel selection modes:**
 
-- **Classic:** choose channels in the Layouts page, in tile order. Use the arrows to reorder them. Audio and EPG options refresh with the saved layout.
+- **Classic:** open a layout card and add or remove channel rows in tile order. Use the arrows to reorder them. Audio and EPG options refresh with the saved layout.
 - **Regex:** enter a pattern (e.g. `TSN\s*\d` or `^CA \|`) matched case-insensitively against channel names. Channels are sorted by channel number. The channel count setting becomes the maximum number of matches to tile.
 
 **Audio source:**

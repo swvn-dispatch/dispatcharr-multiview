@@ -41,7 +41,9 @@ def list_layouts(context):
                 }
             except (TypeError, ValueError, KeyError, IndexError):
                 previews[layout_id][style] = None
-    return {'order': list(grouped), 'fields': grouped, 'values': values, 'previews': previews}
+    row_ids = {layout_id: [row.get('_row_id') for row in settings.get(f'multiview_{layout_id}_channels', [])]
+               for layout_id in grouped}
+    return {'order': list(grouped), 'fields': grouped, 'values': values, 'previews': previews, 'row_ids': row_ids}
 
 
 def edit_layout(params, context):
@@ -49,7 +51,7 @@ def edit_layout(params, context):
         raise ValueError('Invalid layout request')
     operation = params.get('operation')
     layout_id = params.get('layout')
-    if operation not in ('add', 'remove', 'move', 'set', 'move_channel'):
+    if operation not in ('add', 'remove', 'move', 'set', 'move_channel', 'add_channel', 'remove_channel'):
         raise ValueError('Unknown layout operation')
     if operation != 'add' and (not isinstance(layout_id, str) or not _LAYOUT_ID.fullmatch(layout_id)):
         raise ValueError('Invalid layout ID')
@@ -86,23 +88,44 @@ def edit_layout(params, context):
             if 0 <= target < len(order):
                 order[index], order[target] = order[target], order[index]
             return {'multiview_order': order}
-        if operation == 'move_channel':
+        if operation in ('add_channel', 'remove_channel', 'move_channel'):
             index, step = params.get('index'), params.get('step')
             count = settings.get(f'multiview_{layout_id}_channel_count', 4)
-            if (settings.get(f'multiview_{layout_id}_selector_type', 'classic') != 'classic'
-                    or type(index) is not int or type(step) is not int or step not in (-1, 1)
-                    or type(count) is not int or not 1 <= index <= count or not 1 <= index + step <= count):
-                raise ValueError('Invalid channel move')
+            if settings.get(f'multiview_{layout_id}_selector_type', 'classic') != 'classic' or type(count) is not int:
+                raise ValueError('Channel rows are not available for this layout')
             key = f'multiview_{layout_id}_channels'
             rows = list(settings.get(key, []))
             if len(rows) != count:
                 raise ValueError('Channel rows changed; refresh and try again')
+            if operation == 'add_channel':
+                if len(rows) >= 9:
+                    raise ValueError('A layout can have at most 9 channels')
+                return {key: [*rows, {'channel': '_none'}]}
+            if type(index) is not int or not 1 <= index <= count:
+                raise ValueError('Invalid channel row')
+            row_id = params.get('row_id')
+            if (operation == 'remove_channel' or row_id is not None) and (
+                not isinstance(row_id, str) or rows[index - 1].get('_row_id') != row_id
+            ):
+                raise ValueError('Channel rows changed; refresh and try again')
+            if operation == 'remove_channel':
+                if count <= 2:
+                    raise ValueError('A layout needs at least 2 channels')
+                return {key: rows[:index - 1] + rows[index:]}
+            if type(step) is not int or step not in (-1, 1) or not 1 <= index + step <= count:
+                raise ValueError('Invalid channel move')
             first, second = index - 1, index + step - 1
             rows[first], rows[second] = rows[second], rows[first]
             return {key: rows}
         key, value = params.get('field'), params.get('value')
         if not isinstance(key, str) or not key.startswith(f'multiview_{layout_id}_'):
             raise ValueError('Invalid layout field')
+        row_match = re.fullmatch(rf'multiview_{layout_id}_channel_(\d+)', key)
+        if row_match and params.get('row_id') is not None:
+            rows = settings.get(f'multiview_{layout_id}_channels', [])
+            row_index = int(row_match.group(1)) - 1
+            if not 0 <= row_index < len(rows) or rows[row_index].get('_row_id') != params['row_id']:
+                raise ValueError('Channel rows changed; refresh and try again')
         fields = config.build_plugin_fields(settings, context['data_dir'], dashboard=True)
         field = next((item for item in fields if item.get('id') == key and item.get('type') in ('string', 'text', 'number', 'select')), None)
         if not field:

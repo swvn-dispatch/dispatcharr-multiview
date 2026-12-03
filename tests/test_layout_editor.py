@@ -8,6 +8,7 @@ from src import layout_editor, layouts
 class LayoutEditorTests(unittest.TestCase):
     def test_style_previews_match_compositor_and_explain_fallback(self):
         settings = {'multiview_order': ['12345678'], 'multiview_12345678_channel_count': 3,
+                    'multiview_12345678_channels': [{'_row_id': 'first'}, {'_row_id': 'second'}],
                     'multiview_custom_layouts': {'a1b2c3d4': {'name': 'One', 'elements': [
                         {'id': 'a', 'type': 'static', 'x': 0, 'y': 0, 'w': 1, 'h': 1},
                     ]}}}
@@ -23,3 +24,4 @@ class LayoutEditorTests(unittest.TestCase):
         self.assertFalse(preview['auto']['fallback'])
         self.assertTrue(preview['custom:a1b2c3d4']['fallback'])
         self.assertEqual(preview['custom:a1b2c3d4']['tiles'], expected)
+        self.assertEqual(result['row_ids']['12345678'], ['first', 'second'])

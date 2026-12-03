@@ -131,6 +131,47 @@ class SettingsConcurrencyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             layout_editor.edit_layout({"operation": "set", "layout": "12345678", "field": "dash_enabled", "value": "enabled"}, context)
 
+    def test_channel_rows_can_be_added_and_removed_without_losing_audio_identity(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_channels": [{"channel": "11"}, {"channel": "22"}],
+                         "multiview_12345678_audio_source": "1"}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        before = config.load_settings()['multiview_12345678_channels']
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({'operation': 'remove_channel', 'layout': '12345678', 'index': 1, 'row_id': before[0]['_row_id']}, context)
+        layout_editor.edit_layout({'operation': 'add_channel', 'layout': '12345678'}, context)
+        self.assertEqual(len(self.settings['multiview_12345678_channels']), 3)
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({'operation': 'remove_channel', 'layout': '12345678', 'index': 1, 'row_id': 'stale'}, context)
+        layout_editor.edit_layout({'operation': 'remove_channel', 'layout': '12345678', 'index': 1, 'row_id': before[0]['_row_id']}, context)
+        self.assertEqual([row['channel'] for row in self.settings['multiview_12345678_channels']], ['22', '_none'])
+        self.assertEqual(self.settings['multiview_12345678_audio_source'], '0')
+
+    def test_stale_channel_edit_cannot_change_a_different_row(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_channels": [{"channel": "11"}, {"channel": "22"}]}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        before = config.load_settings()['multiview_12345678_channels']
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({'operation': 'set', 'layout': '12345678', 'field': 'multiview_12345678_channel_1',
+                                       'value': '22', 'row_id': before[1]['_row_id']}, context)
+        self.assertEqual([row['channel'] for row in self.settings['multiview_12345678_channels']], ['11', '22'])
+
+    def test_cannot_add_more_than_nine_channel_rows(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_channels": [{"channel": str(i)} for i in range(9)]}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({'operation': 'add_channel', 'layout': '12345678'}, context)
+
+    def test_classic_channel_row_operations_are_rejected_for_regex_layouts(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_selector_type": "regex", "multiview_12345678_channel_count": 4,
+                         "multiview_12345678_channels": [{"channel": "11"}, {"channel": "22"}]}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({'operation': 'add_channel', 'layout': '12345678'}, context)
+
     def test_backup_round_trip_remaps_layout_and_preserves_channel_order(self):
         self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
                          "multiview_12345678_name": "Existing", "output_fps": "30",

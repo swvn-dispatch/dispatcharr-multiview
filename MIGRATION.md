@@ -88,13 +88,17 @@ frontend capability checks. Declared actions remain separately available.
 
 ### Layouts page
 
-The Layouts page adds, removes, and reorders layouts and edits their settings.
+The Layouts page displays compact preview cards with an Edit view for each
+layout. It adds, removes, and reorders layouts and edits their settings.
 It uses the existing dashboard-compatible field projection to provide classic
 channel selectors, regex settings, style selection, audio, and EPG fields.
-Style selection uses a card grid with previews computed by the compositor's
-geometry code for the layout's channel count. Custom styles that cannot cover
-that count show the Auto Grid fallback. Channel arrow buttons reorder the canonical channel rows and preserve the
-selected audio row identity. Updates are computed and applied under the
+Style selection uses a compact dropdown with a preview computed by the
+compositor's geometry code for the layout's channel count. Custom styles that
+cannot cover that count show the Auto Grid fallback. Classic channels use
+addable and removable rows, with arrow buttons for reordering. Reordering and
+removing rows preserve the selected audio row identity when possible. Row edits
+include a stable row ID so a stale page cannot remove or change a different
+channel after another client reorders rows. Updates are computed and applied under the
 existing settings database row lock. Changes to layout order queue the existing
 M3U and EPG regeneration action; if queuing fails, the page reports that the
 layout was saved but regeneration needs attention.
