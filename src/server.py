@@ -58,8 +58,32 @@ CHUNK_SIZE = 65536
 _WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compositor_worker.py")
 
 _server_instance = None
+_dash_api = None
 _LIVE_RELOAD_INTERVALS = {"15": 15, "30": 30, "60": 60, "120": 120, "300": 300}
 _native_subprocess = None
+
+
+def _load_dash_api():
+    """Load src/dash/api.py using the same file-path loader as other submodules."""
+    global _dash_api
+    if _dash_api is not None:
+        return _dash_api
+    import importlib.util
+    import sys
+    # Derive a stable module name from this module's own name
+    parent = __name__.rsplit(".", 1)[0] if "." in __name__ else __name__
+    mod_name = f"{parent}.dash_api"
+    if mod_name in sys.modules:
+        _dash_api = sys.modules[mod_name]
+        return _dash_api
+    api_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dash", "api.py")
+    spec = importlib.util.spec_from_file_location(mod_name, api_path)
+    mod = importlib.util.module_from_spec(spec)
+    mod.__builtins__ = __builtins__
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    _dash_api = mod
+    return _dash_api
 
 
 def _python_exe() -> str:
@@ -158,6 +182,22 @@ def _live_reload_signature(cfg: dict) -> dict:
         for tile in cfg.get("tiles", [])
     ]
     return signature
+
+
+def _normalized_dash_path() -> str:
+    """Return the configured mount path, normalized to e.g. '/dash' (no trailing slash).
+
+    Unlike force-fallback, this always returns a non-empty path -- this
+    server also handles /stream/* and /internal/realsrc/* for the actual
+    multiview output, so an empty (root-mount) dash_path isn't supported
+    here; it would make the dashboard's catch-all static serving swallow
+    those routes. Falls back to the default if configured as empty/"/".
+    """
+    raw = (_settings().get("dash_path") or "/dash").strip()
+    if not raw.startswith("/"):
+        raw = "/" + raw
+    raw = raw.rstrip("/")
+    return raw or "/dash"
 
 
 def _lang_code(name: str) -> str:
@@ -342,6 +382,38 @@ class MultiviewServer:
                 return deny
             return self._serve_realsrc(path[len("/internal/realsrc/"):], start_response)
 
+        dash_path = _normalized_dash_path()
+        if path.startswith("/api/") or path.startswith(dash_path + "/api/"):
+            if _settings().get("dash_enabled", "disabled") != "enabled":
+                start_response("404 Not Found", [("Content-Type", "text/plain")])
+                return [b"Not Found\n"]
+            return self._handle_api(path[len(dash_path):] if path.startswith(dash_path + "/api/") else path, environ, start_response)
+        start_response("404 Not Found", [("Content-Type", "text/plain")])
+        return [b"Not Found\n"]
+
+    def _handle_api(self, path, environ, start_response):
+        api = _load_dash_api()
+        api._server = self  # inject current server so handlers can call kill_active_streams etc.
+        if path == "/api/auth/token":
+            return api.handle_auth_token(environ, start_response)
+        if path == "/api/auth/refresh":
+            return api.handle_auth_refresh(environ, start_response)
+        if path == "/api/config":
+            return api.handle_config(environ, start_response)
+        if path == "/api/channels":
+            return api.handle_channels(environ, start_response)
+        if path == "/api/fields":
+            return api.handle_fields(environ, start_response)
+        if path == "/api/refresh":
+            return api.handle_refresh(environ, start_response)
+        if path == "/api/streams":
+            return api.handle_streams_list(environ, start_response)
+        if path == "/api/streams/restart":
+            return api.handle_streams_restart(environ, start_response)
+        if path == "/api/styles/preview":
+            return api.handle_styles_preview(environ, start_response)
+        if path == "/api/styles/background":
+            return api.handle_style_background(environ, start_response)
         start_response("404 Not Found", [("Content-Type", "text/plain")])
         return [b"Not Found\n"]
 

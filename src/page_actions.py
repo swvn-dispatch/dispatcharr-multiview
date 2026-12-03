@@ -1,11 +1,9 @@
 """Narrow actions used by the sandboxed Multiview pages."""
 import http.client
 import json
-import math
 import re
-import secrets
 
-from . import config
+from . import config, layout_editor, transfer
 
 
 def run(action, params, context):
@@ -14,53 +12,24 @@ def run(action, params, context):
     if action == 'styles.list':
         settings = config.load_settings()
         return {'styles': settings.get('multiview_custom_layouts', {}), 'style_order': settings.get('multiview_custom_layouts_order', [])}
+    if action == 'styles.import':
+        return transfer.import_styles(params.get('styles'), context)
+    if action == 'backup.export':
+        return transfer.export_backup()
+    if action == 'backup.restore':
+        return transfer.restore_backup(params.get('backup'), context)
+    if action == 'layouts.list':
+        return layout_editor.list_layouts(context)
+    if action == 'layouts.edit':
+        result = layout_editor.edit_layout(params, context)
+        if params.get('operation') == 'remove':
+            try:
+                run('streams.command', {'command': 'reload', 'layout': params['layout']}, context)
+            except Exception:
+                context['logger'].warning('Could not stop removed layout %s', params['layout'])
+        return result
     if action == 'styles.edit':
-        settings = config.load_settings()
-        styles = dict(settings.get('multiview_custom_layouts') or {})
-        order = list(settings.get('multiview_custom_layouts_order') or styles)
-        operation = params.get('operation')
-        if operation == 'add':
-            if len(styles) >= 100:
-                raise ValueError('Too many styles')
-            style_id = secrets.token_hex(4)
-            while style_id in styles:
-                style_id = secrets.token_hex(4)
-            styles[style_id] = {'name': 'New Style', 'elements': []}
-            order.append(style_id)
-        elif operation in ('save', 'remove'):
-            style_id = params.get('id')
-            if not isinstance(style_id, str) or style_id not in styles:
-                raise ValueError('Unknown style')
-            if operation == 'remove':
-                styles.pop(style_id)
-                order = [key for key in order if key != style_id]
-            else:
-                name, elements = params.get('name'), params.get('elements')
-                if not isinstance(name, str) or not name.strip() or len(name) > 100 or not isinstance(elements, list) or len(elements) > 50:
-                    raise ValueError('Invalid style')
-                clean = []
-                for element in elements:
-                    if not isinstance(element, dict) or element.get('type') not in ('static', 'row', 'grid'):
-                        raise ValueError('Invalid element')
-                    item = {key: element[key] for key in ('id', 'type', 'x', 'y', 'w', 'h', 'valign', 'halign', 'direction', 'max') if key in element}
-                    if not isinstance(item.get('id'), str) or len(item['id']) > 64:
-                        raise ValueError('Invalid element ID')
-                    for key in ('x', 'y', 'w', 'h'):
-                        value = item.get(key)
-                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
-                            raise ValueError('Invalid geometry')
-                    if not item['w'] or not item['h'] or item['x'] + item['w'] > 1.000001 or item['y'] + item['h'] > 1.000001:
-                        raise ValueError('Element must fit inside the canvas')
-                    if item.get('valign', 'center') not in ('top', 'center', 'bottom') or item.get('halign', 'center') not in ('left', 'center', 'right') or item.get('direction', 'horizontal') not in ('horizontal', 'vertical'):
-                        raise ValueError('Invalid element alignment')
-                    if item.get('max') is not None and (type(item['max']) is not int or not 1 <= item['max'] <= 100):
-                        raise ValueError('Invalid element maximum')
-                    clean.append(item)
-                styles[style_id] = {**styles[style_id], 'name': name.strip(), 'elements': clean}
-        else:
-            raise ValueError('Unknown style operation')
-        config.update_settings({'multiview_custom_layouts': styles, 'multiview_custom_layouts_order': order})
-        return {'status': 'ok', 'id': style_id, '_dispatcharr': {'refresh': 'ui'}}
+        return transfer.edit_style(params, context)
     if action in ('streams.list', 'streams.command'):
         command = {'command': 'list'} if action == 'streams.list' else {'command': params.get('command'), 'layout': params.get('layout'), 'channel': params.get('channel')}
         if action == 'streams.command' and (command['command'] not in ('reload', 'reconnect') or not isinstance(command['layout'], str) or not re.fullmatch(r'[0-9a-f]{8}', command['layout'])):

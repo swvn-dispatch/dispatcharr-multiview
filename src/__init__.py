@@ -208,7 +208,24 @@ class Plugin:
         """Build discovery fields using the host's durable storage path."""
         config_mod = _config()
         settings = config_mod.load_settings()
-        return config_mod.build_plugin_fields(settings, context["data_dir"])
+        fields = config_mod.build_plugin_fields(settings, context["data_dir"])
+        result = []
+        for field in fields:
+            field_id = field.get("id", "")
+            if field_id == "multiview_count" or field_id.startswith("multiview_") or field_id.startswith("_multiview_"):
+                continue
+            if field_id == "dash_enabled":
+                field = {**field, "label": "Legacy API Access", "description": (
+                    "Enable the legacy authenticated Multiview API on port 9292 for existing integrations. "
+                    "Disabled by default. The standalone web dashboard is not included."
+                )}
+            elif field_id == "dash_path":
+                field = {**field, "label": "Legacy API Mount Path", "description": (
+                    "Compatibility mount for legacy API clients, such as /dash/api/. "
+                    "The /api/ routes remain available when legacy API access is enabled."
+                )}
+            result.append(field)
+        return result
 
     # Action dispatcher
 

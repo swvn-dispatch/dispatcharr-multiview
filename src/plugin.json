@@ -68,6 +68,11 @@
     "entry": "ui/App.jsx",
     "pages": [
       {
+        "id": "layouts",
+        "label": "Layouts",
+        "icon": "list"
+      },
+      {
         "id": "styles",
         "label": "Style Editor",
         "icon": "sliders"
@@ -76,6 +81,11 @@
         "id": "streams",
         "label": "Active Multiviews",
         "icon": "play"
+      },
+      {
+        "id": "backup",
+        "label": "Backup & Restore",
+        "icon": "database"
       }
     ]
   },

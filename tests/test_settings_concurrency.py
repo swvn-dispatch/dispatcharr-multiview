@@ -5,9 +5,9 @@ import sys
 import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from src import config, server
+from src import config, layout_editor, server, transfer
 
 
 class SettingsConcurrencyTests(unittest.TestCase):
@@ -90,6 +90,126 @@ class SettingsConcurrencyTests(unittest.TestCase):
         self.assertEqual(self.settings["first"], 1)
         self.assertEqual(self.settings["second"], 2)
         self.assertEqual(self.settings["multiview_old_name"], "Existing")
+
+    def test_layout_additions_are_serialized_and_keep_existing_settings(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_name": "Existing", "other": "preserved"}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        self.pause_first = True
+        errors = []
+
+        def add():
+            try:
+                layout_editor.edit_layout({"operation": "add"}, context)
+            except Exception as exc:
+                errors.append(exc)
+
+        first, second = threading.Thread(target=add), threading.Thread(target=add)
+        first.start()
+        try:
+            self.assertTrue(self.first_read.wait(2))
+            second.start()
+        finally:
+            self.release.set()
+            first.join(3)
+            if second.ident is not None:
+                second.join(3)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(self.settings["multiview_order"])), 3)
+        self.assertEqual(self.settings["multiview_count"], 3)
+        self.assertEqual(self.settings["other"], "preserved")
+        self.assertEqual(context["dispatch_task"].call_count, 2)
+
+    def test_layout_channel_move_preserves_order_and_rejects_unknown_fields(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_channels": [{"channel": "11"}, {"channel": "22"}],
+                         "multiview_12345678_audio_source": "0"}
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        layout_editor.edit_layout({"operation": "move_channel", "layout": "12345678", "index": 1, "step": 1}, context)
+        self.assertEqual([row["channel"] for row in self.settings["multiview_12345678_channels"]], ["22", "11"])
+        self.assertEqual(self.settings["multiview_12345678_audio_source"], "1")
+        with self.assertRaises(ValueError):
+            layout_editor.edit_layout({"operation": "set", "layout": "12345678", "field": "dash_enabled", "value": "enabled"}, context)
+
+    def test_backup_round_trip_remaps_layout_and_preserves_channel_order(self):
+        self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
+                         "multiview_12345678_name": "Existing", "output_fps": "30",
+                         "multiview_12345678_channels": [{"channel": "11"}, {"channel": "22"}]}
+        backup = transfer.export_backup()
+        self.assertEqual(backup['layouts'][0]['channels'], ['11', '22'])
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        result = transfer.restore_backup(backup, context)
+        new_id = self.settings['multiview_order'][0]
+        self.assertNotEqual(new_id, '12345678')
+        self.assertEqual(self.settings[f'multiview_{new_id}_name'], 'Existing')
+        self.assertEqual([row['channel'] for row in self.settings[f'multiview_{new_id}_channels']], ['11', '22'])
+        self.assertEqual(self.settings['output_fps'], '30')
+        self.assertEqual(result['_dispatcharr'], {'refresh': 'ui'})
+        context['dispatch_task'].assert_called_once_with('generate_m3u', {})
+
+    def test_invalid_backup_does_not_modify_settings(self):
+        before = copy.deepcopy(self.settings)
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        with self.assertRaises(ValueError):
+            transfer.restore_backup({'layouts': [{'name': 'Broken', 'channel_count': 999}]}, context)
+        self.assertEqual(self.settings, before)
+        context['dispatch_task'].assert_not_called()
+
+    def test_legacy_flat_backup_is_supported(self):
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        transfer.restore_backup({
+            'multiview_order': ['abcdef01'], 'multiview_count': 1,
+            'multiview_abcdef01_name': 'Legacy', 'multiview_abcdef01_channel_count': 2,
+            'multiview_abcdef01_channel_1': '11', 'multiview_abcdef01_channel_2': '22',
+            'output_fps': '25',
+        }, context)
+        new_id = self.settings['multiview_order'][0]
+        self.assertNotEqual(new_id, 'abcdef01')
+        self.assertEqual(self.settings[f'multiview_{new_id}_name'], 'Legacy')
+        self.assertEqual([row['channel'] for row in self.settings[f'multiview_{new_id}_channels']], ['11', '22'])
+        self.assertEqual(self.settings['output_fps'], '25')
+
+    def test_style_import_is_atomic_and_assigns_new_ids(self):
+        context = {"data_dir": "/example", "dispatch_task": Mock(), "logger": Mock()}
+        style = {'name': 'Imported', 'elements': [{'type': 'grid', 'x': 0, 'y': 0, 'w': 1, 'h': 1}]}
+        result = transfer.import_styles(style, context)
+        self.assertEqual(result['count'], 1)
+        registry = self.settings['multiview_custom_layouts']
+        self.assertEqual(len(registry), 1)
+        self.assertEqual(next(iter(registry.values()))['name'], 'Imported')
+        before = copy.deepcopy(self.settings)
+        with self.assertRaises(ValueError):
+            transfer.import_styles({'bad': {**style, 'background_image_data': 'abc'}}, context)
+        self.assertEqual(self.settings, before)
+
+    def test_style_edit_and_import_do_not_overwrite_each_other(self):
+        self.settings['multiview_custom_layouts'] = {'abc12345': {'name': 'Before', 'elements': []}}
+        self.settings['multiview_custom_layouts_order'] = ['abc12345']
+        context = {'data_dir': '/example', 'dispatch_task': Mock(), 'logger': Mock()}
+        self.pause_first = True
+        errors = []
+        def edit():
+            try:
+                transfer.edit_style({'operation': 'save', 'id': 'abc12345', 'name': 'After', 'elements': []}, context)
+            except Exception as exc:
+                errors.append(exc)
+        def import_style():
+            try:
+                transfer.import_styles({'name': 'Imported', 'elements': []}, context)
+            except Exception as exc:
+                errors.append(exc)
+        first, second = threading.Thread(target=edit), threading.Thread(target=import_style)
+        first.start()
+        try:
+            self.assertTrue(self.first_read.wait(2))
+            second.start()
+        finally:
+            self.release.set()
+            first.join(3)
+            if second.ident is not None:
+                second.join(3)
+        self.assertEqual(errors, [])
+        self.assertEqual({style['name'] for style in self.settings['multiview_custom_layouts'].values()}, {'After', 'Imported'})
 
     def test_legacy_slots_migrate_to_ordered_table_without_changing_identity(self):
         self.settings.update({

@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from src import config
+from src import Plugin, config
 
 
 class NativeSectionsTests(unittest.TestCase):
@@ -31,6 +31,17 @@ class NativeSectionsTests(unittest.TestCase):
             dashboard = config.build_plugin_fields({}, dashboard=True)
         self.assertNotIn("_warnings_header", [field["id"] for field in native])
         self.assertFalse(any(field["type"] == "section" for field in dashboard))
+
+    def test_plugin_native_fields_hide_layouts_and_keep_disabled_legacy_api_option(self):
+        settings = {"multiview_order": ["12345678"]}
+        with patch('src._config', return_value=config), patch.object(config, 'load_settings', return_value=settings), \
+             patch.object(config, '_build_warnings_fields', return_value=[]):
+            fields = Plugin().get_fields({'data_dir': '/example'})
+        by_id = {field['id']: field for field in fields}
+        self.assertNotIn('multiview_count', by_id)
+        self.assertFalse(any('12345678' in field_id for field_id in by_id))
+        self.assertEqual(by_id['dash_enabled']['label'], 'Legacy API Access')
+        self.assertEqual(by_id['dash_enabled']['default'], 'disabled')
 
 
 if __name__ == "__main__":

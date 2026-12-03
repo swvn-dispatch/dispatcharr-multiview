@@ -9,7 +9,7 @@ class PageActionTests(unittest.TestCase):
         self.settings = {'multiview_order': ['12345678'], 'secret': 'not exposed'}
         self.context = {'data_dir': '/example'}
         self.load = patch.object(page_actions.config, 'load_settings', return_value=self.settings)
-        self.save = patch.object(page_actions.config, 'update_settings')
+        self.save = patch.object(page_actions.config, 'update_settings_transaction', side_effect=lambda callback: callback(self.settings))
         self.load.start(); self.saved = self.save.start()
         self.addCleanup(self.load.stop); self.addCleanup(self.save.stop)
 
@@ -28,7 +28,7 @@ class PageActionTests(unittest.TestCase):
         elements = [{'id': 'tile', 'type': 'static', 'x': 0, 'y': 0, 'w': 1, 'h': 1, 'valign': 'center', 'halign': 'center'}]
         result = page_actions.run('styles.edit', {'operation': 'save', 'id': 'abc12345', 'name': 'New', 'elements': elements}, self.context)
         self.assertEqual(result['_dispatcharr'], {'refresh': 'ui'})
-        update = self.saved.call_args.args[0]
+        update = self.saved.call_args.args[0](self.settings)
         self.assertEqual(update['multiview_custom_layouts']['abc12345']['background_image'], 'saved.png')
         self.assertEqual(update['multiview_custom_layouts']['abc12345']['elements'], elements)
         with self.assertRaises(ValueError):

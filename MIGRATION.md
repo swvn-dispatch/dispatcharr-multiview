@@ -1,17 +1,18 @@
 # Multiview plugin pages migration
 
-This document describes the experimental copy in `multiview-plugin-pages` and
-its differences from the original Multiview project. It is a migration record,
-not a claim that the experiment is ready for production. The original project
-at `/Users/seth/Development/multiview` was not modified.
+This document describes the experimental `feat/plugin-pages` branch and its
+differences from the original Multiview project. It is a migration record,
+not a claim that the experiment is ready for production. The original `dev`
+checkout remains separate from this branch's worktree.
 
 ## Goal and scope
 
 Replace the separate web dashboard with pages inside Dispatcharr, remove the
 standalone dashboard and its `@swvn-dispatch/dispatch-ui-kit` dependency, and
 retain the Multiview streaming backend. Native Dispatcharr plugin configuration
-continues to manage global settings and Multiview layouts. Plugin pages provide
-custom style editing and active stream controls.
+continues to manage global settings. Plugin pages provide layout and channel
+configuration, custom style editing, and active stream controls. The legacy
+HTTP API remains available for existing integrations.
 
 The experiment is maintained on the `feat/plugin-pages` branch. Run
 `./package.sh` from the repository root to create an installable ZIP. This
@@ -25,8 +26,8 @@ The experiment requires a Dispatcharr build containing:
    modules, the `ui.request()`, `ui.runAction()`, and `ui.notify()` bridge, and plugin sidebar
    navigation.
 2. The plugin-scoped page command bridge and worker handler.
-3. The `dynamic_fields` manifest opt-in, which makes saved custom styles appear
-   in the native configuration without reloading the plugin service.
+3. The `dynamic_fields` manifest opt-in and `ui.downloadFile()` bridge for
+   refreshed native configuration and file exports.
 
 The manifest still says `min_dispatcharr_version: v0.34.0`, but that version
 number alone does not guarantee these experimental features. An older build may
@@ -45,19 +46,21 @@ safe to install.
 | --- | --- | --- |
 | Dashboard | Separate React/Mantine PWA on the Multiview HTTP service | Raw JSX pages hosted inside Dispatcharr |
 | Authentication | Separate dashboard login, tokens, and dashboard HTTP API | Existing Dispatcharr authentication and plugin command bridge |
-| Configuration | Dashboard controls plus native plugin settings | Native plugin settings for global settings, layout definitions, and channel selection |
+| Configuration | Dashboard controls plus native plugin settings | Native global settings; layouts and channels use the plugin page |
 | Custom styles | Dashboard style builder | Plugin page with a simplified interactive style editor |
 | Active streams | Dashboard modal with polling and stream controls | Plugin page with polling and stream controls |
 | Build | Vite dashboard build with npm dependencies and GitHub Packages access | No dashboard build or UI-kit package; Dispatcharr compiles the raw JSX |
-| Dashboard exposure | Optional dashboard mount and public port mapping | Dashboard routes removed; port 9292 remains for the internal stream service |
+| Legacy API | Dashboard-associated API, disabled by default | Existing API handlers remain, disabled by default for new installs; dashboard assets removed |
 
 ## Manifest and page contract
 
 `src/plugin.json` keeps manifest version 2 and declares:
 
 - `frontend.entry`: `ui/App.jsx`.
+- `layouts`: the **Layouts** page.
 - `styles`: the **Style Editor** page.
 - `streams`: the **Active Multiviews** page.
+- `backup`: the **Backup & Restore** page.
 - `dynamic_fields: true`: requests fresh dynamic native configuration fields
   when Dispatcharr lists the plugin.
 - A `handle_ui_request` method for page commands. These are not manifest actions.
@@ -71,7 +74,10 @@ inferred from the manifest's frontend declaration.
 
 - `src/ui/App.jsx` chooses the current page, calls the command bridge, reports
   errors, and renders active streams.
+- `src/ui/LayoutEditor.jsx` implements layout and channel editing.
 - `src/ui/StyleEditor.jsx` implements the custom style list and editor.
+- `src/ui/StylePreview.jsx` renders the layout and style card previews.
+- `src/ui/BackupPage.jsx` provides backup export and confirmed restore.
 - `src/ui/styleResolve.js` contains the existing pure geometry resolution
   logic used for the editor preview.
 
@@ -80,7 +86,25 @@ Dispatcharr token or call the old HTTP dashboard API directly. Actions are
 still subject to Dispatcharr's authentication, authorization, and declared
 frontend capability checks. Declared actions remain separately available.
 
-### Custom layout editor
+### Layouts page
+
+The Layouts page adds, removes, and reorders layouts and edits their settings.
+It uses the existing dashboard-compatible field projection to provide classic
+channel selectors, regex settings, style selection, audio, and EPG fields.
+Style selection uses a card grid with previews computed by the compositor's
+geometry code for the layout's channel count. Custom styles that cannot cover
+that count show the Auto Grid fallback. Channel arrow buttons reorder the canonical channel rows and preserve the
+selected audio row identity. Updates are computed and applied under the
+existing settings database row lock. Changes to layout order queue the existing
+M3U and EPG regeneration action; if queuing fails, the page reports that the
+layout was saved but regeneration needs attention.
+
+Native plugin configuration no longer exposes the layout count or per-layout
+fields. The public `build_plugin_fields()` default and its `dashboard=True`
+projection remain available, so legacy API consumers continue to receive the
+original layout field metadata.
+
+### Custom style editor
 
 The editor can add, name, edit, and remove custom styles. It supports static
 tiles, automatic rows, and automatic grids. Elements can be moved and resized
@@ -93,13 +117,30 @@ The style command validates element types, geometry, alignment, maximum counts,
 and basic size limits before saving. Existing style-level metadata, including
 an existing `background_image` reference, is preserved when a style is edited.
 A style with no elements is not offered as a selectable layout style by the
-native configuration.
+Layouts page.
 
 This editor is a simplified replacement, not a feature-identical port. It does
-not include the original snapping controls, built-in style previews, style
-import/export, background image upload, or background image management. The
-experiment preserves existing background references but does not provide a way
-to add, replace, preview, or remove them in the editor.
+not include the original snapping controls, background image upload, or
+background image management. The editor can import a single style or a style
+registry and export individual styles as JSON. Embedded background images are
+not imported or exported; attempting to import a style with one is rejected.
+Existing background references are retained when editing a saved style.
+
+### Backup and restore
+
+The Backup & Restore page exports the previous dashboard's nested JSON shape
+and accepts both that shape and its legacy flat backup shape. Restoring requires
+confirmation and replaces the existing layout and style registry. Layout IDs
+are regenerated and settings are written under the configuration row lock.
+The restore queues M3U and EPG regeneration and reports a failure to queue it.
+
+Channel IDs are specific to a Dispatcharr installation. Missing IDs are cleared
+when the channel catalog is available, but matching numeric IDs can refer to
+different channels on another installation, so review every restored selection.
+Background files are not bundled. References in a backup are retained and may
+not resolve on another installation. Backups can also include sensitive plugin
+settings and the legacy API enablement setting; review files before sharing or
+restoring them.
 
 ### Active multiviews
 
@@ -119,19 +160,24 @@ already running on the server.
 
 `src/page_actions.py` implements the narrow operations used by the pages:
 
-| Action | Purpose |
+| Command | Purpose |
 | --- | --- |
+| `layouts.list` | Return the existing layout field projection and values. |
+| `layouts.edit` | Add, remove, reorder, or update a layout or reorder channels. |
 | `styles.list` | Return custom styles and their stored order. |
 | `styles.edit` | Add, save, or remove a custom style. |
+| `styles.import` | Validate and import style JSON with new IDs. |
 | `streams.list` | Request an active stream snapshot from the service. |
 | `streams.command` | Request a layout reload or channel reconnect. |
+| `backup.export` | Export settings, layouts, and styles in the dashboard backup format. |
+| `backup.restore` | Validate and restore a current or legacy backup. |
 
 `src/__init__.py` dispatches these commands from `handle_ui_request` to `page_actions.py`. `styles.edit`
 uses the existing configuration storage functions and returns the existing
 `_dispatcharr.refresh: ui` directive after a successful change. Dispatcharr then
 fetches plugin metadata again. With `dynamic_fields: true`, the plugin's
-`get_fields()` runs using current saved settings, allowing the native layout
-style selector to include saved custom styles without restarting the service.
+`get_fields()` runs using current saved settings without restarting the service.
+The Layouts page independently fetches current style options when it loads.
 The Dispatcharr refresh behavior is opt-in for each plugin; other plugins
 continue using their cached discovery-time fields.
 
@@ -150,11 +196,14 @@ installation is still necessary before relying on that behavior.
 
 ## Removed dashboard and dependency changes
 
-- Removed `src/dash/`, including its standalone API, authentication handlers,
-  static assets, and React/Vite dashboard source.
-- Removed dashboard and API route handling from the Multiview service.
-- Removed the dashboard enable and mount-path fields from native configuration.
-  Previously saved values are not explicitly deleted from the settings record.
+- Removed the static PWA assets and React/Vite dashboard source. The original
+  `src/dash/api.py` handlers are retained for API compatibility.
+- Removed dashboard asset serving while retaining the original `/api/` and
+  configured mounted API paths behind the existing `dash_enabled` setting.
+- Native settings label `dash_enabled` as **Legacy API Access** and retain the
+  mount-path setting. The default remains disabled, and existing stored values
+  preserve their meaning. The `dashboard=True` field projection keeps the old
+  field metadata for legacy API clients.
 - Removed the dashboard build from `package.sh`.
 - Removed the GitHub Packages Node setup and registry token from the copied
   release workflows.
@@ -171,13 +220,16 @@ the dashboard does not mean the plugin no longer needs its managed service,
 - Custom styles continue to use `multiview_custom_layouts` and
   `multiview_custom_layouts_order`. Existing style background references are
   retained when saving a style, but background management is absent.
-- Use the native settings page to create and edit Multiview layouts and select
-  the resulting custom style. Regenerate the M3U and EPG when appropriate.
+- Use the Layouts page to create and edit Multiview layouts and select a
+  custom style. Regenerate the M3U and EPG when appropriate.
+- The legacy API preserves origin/main token behavior, which accepts valid
+  access tokens without a separate administrator-role check. It is disabled
+  by default; expose it only to trusted clients and networks.
 - Style list updates read and write the existing settings registry. Concurrent
   edits from multiple clients have not been verified end to end; back up
   plugin settings before experimenting on important data.
 - The experiment does not reproduce the PWA's separate login, offline/PWA
-  behavior, backup import/export, drag-and-drop layout ordering, or the full
+  behavior, drag-and-drop layout ordering, or the full
   original style-builder feature set.
 - Commands are callable through the authenticated plugin command API; they
   must not be treated as private endpoints or a security boundary.
@@ -186,14 +238,13 @@ the dashboard does not mean the plugin no longer needs its managed service,
 
 ## Validation performed
 
-- The experimental Python unit suite passed 184 tests, with 7 skipped, after
-  the page and polling changes.
+- The experimental Python unit suite exercises the page operations, settings
+  locking, legacy API routes, background path safety, and existing backend code.
 - A headless Chromium fixture loaded the real plugin iframe runtime with mocked
   command responses, opened the custom editor, saved a style with two elements,
-  and verified that the active-stream page refreshed on its timer.
-- Dispatcharr's installer accepted an earlier build of the experimental ZIP;
-  the latest ZIP was rebuilt from the current source and checked for archive
-  integrity.
+  edited a layout, and verified that the active-stream page refreshed on its timer.
+- Dispatcharr's installer accepted an earlier experimental ZIP. The latest
+  layout and legacy API changes still require live installation testing.
 - Focused Dispatcharr tests cover opt-in dynamic field rebuilding, the cached
   fallback, manifest field policies, and the plugin command bridge.
 - Full integration with a live Dispatcharr database, Redis, Celery worker,

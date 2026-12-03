@@ -1,4 +1,6 @@
 import StyleEditor from './StyleEditor.jsx';
+import LayoutEditor from './LayoutEditor.jsx';
+import BackupPage from './BackupPage.jsx';
 
 const { useState, useEffect, useCallback, useRef } = React;
 const { Alert, Button, Group, Loader, Paper, Stack, Text, Title } = Mantine;
@@ -17,11 +19,13 @@ export default function App({ page, ui }) {
   const [busy, setBusy] = useState(false);
   const loading = useRef(false);
   const mounted = useRef(false);
+  const mutations = useRef(Promise.resolve());
   const load = useCallback(async () => {
+    if (page === 'backup') return;
     if (loading.current) return;
     loading.current = true;
     try {
-      const result = await call(ui, page === 'streams' ? 'streams.list' : 'styles.list');
+      const result = await call(ui, page === 'streams' ? 'streams.list' : page === 'layouts' ? 'layouts.list' : 'styles.list');
       if (!mounted.current) return;
       setError('');
       if (page === 'streams') setStreams(result.active || []);
@@ -38,19 +42,24 @@ export default function App({ page, ui }) {
     document.addEventListener('visibilitychange', refresh);
     return () => { mounted.current = false; clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
   }, [page, load]);
-  async function perform(action, params, message) {
+  function perform(action, params, message) {
     setBusy(true);
-    try { await call(ui, action, params); if (message) await ui.notify({ message, color: 'teal' }); await load(); return true; }
-    catch (err) { setError(err.message); return false; }
-    finally { setBusy(false); }
+    const run = async () => {
+      try { const result = await call(ui, action, params); if (message) await ui.notify({ message, color: 'teal' }); await load(); return result; }
+      catch (err) { if (mounted.current) setError(err.message); return false; }
+    };
+    const next = mutations.current.then(run, run);
+    mutations.current = next;
+    next.finally(() => { if (mounted.current && mutations.current === next) setBusy(false); });
+    return next;
   }
   return <Stack gap="lg">
-    <Group justify="space-between"><div><Title order={2}>Multiview</Title><Text c="dimmed" size="sm">{page === 'styles' ? 'Custom style editor' : 'Active multiviews (refreshes every 5 seconds)'}</Text></div>
-      <Button variant="default" onClick={load} loading={busy}>Refresh page</Button></Group>
+    <Group justify="space-between"><div><Title order={2}>Multiview</Title><Text c="dimmed" size="sm">{page === 'layouts' ? 'Layout settings and channels' : page === 'styles' ? 'Custom style editor' : page === 'backup' ? 'Backup and restore' : 'Active multiviews (refreshes every 5 seconds)'}</Text></div>
+      {page !== 'backup' && <Button variant="default" onClick={load} loading={busy}>Refresh page</Button>}</Group>
     {error && <Alert color="red" title="Multiview error" withCloseButton onClose={() => setError('')}>{error}</Alert>}
     {page === 'streams' ? streams === null ? <Loader /> : streams.length === 0 ? <Text c="dimmed">No active multiviews.</Text> : streams.map((stream) => <Paper key={stream.n} withBorder p="md"><Stack>
       <Group justify="space-between"><Text fw={600}>Layout {stream.n}</Text><Button variant="light" color="orange" loading={busy} onClick={() => perform('streams.command', { command: 'reload', layout: stream.n }, 'Reload requested')}>Reload layout</Button></Group>
       {(stream.channels || []).map((channel) => <Group key={channel.idx} justify="space-between"><Text>{channel.name}</Text><Button size="xs" variant="default" loading={busy} onClick={() => perform('streams.command', { command: 'reconnect', layout: stream.n, channel: channel.idx }, 'Reconnect requested')}>Reconnect</Button></Group>)}
-    </Stack></Paper>) : !data ? <Loader /> : <StyleEditor data={data} perform={perform} busy={busy} />}
+    </Stack></Paper>) : page === 'backup' ? <BackupPage ui={ui} perform={perform} busy={busy} /> : !data ? <Loader /> : page === 'layouts' ? <LayoutEditor data={data} perform={perform} busy={busy} /> : <StyleEditor data={data} perform={perform} busy={busy} ui={ui} />}
   </Stack>;
 }

@@ -1,7 +1,8 @@
 import { resolveElements } from './styleResolve.js';
+import StylePreview from './StylePreview.jsx';
 
 const { useState, useEffect, useRef } = React;
-const { Alert, Button, Group, Modal, NumberInput, Paper, Select, Stack, Text, TextInput, Title } = Mantine;
+const { Alert, Button, Group, Modal, NumberInput, Paper, Select, SimpleGrid, Stack, Text, TextInput, Title } = Mantine;
 
 function Editor({ id, style, close, save, busy }) {
   const [name, setName] = useState(style.name || '');
@@ -59,15 +60,47 @@ function Editor({ id, style, close, save, busy }) {
   </Stack>;
 }
 
-export default function StyleEditor({ data, perform, busy }) {
+export default function StyleEditor({ data, perform, busy, ui }) {
   const [open, setOpen] = useState(null);
   const [removing, setRemoving] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
   useEffect(() => { if (open && !data.styles[open]) setOpen(null); }, [data, open]);
+  async function importStyles(event) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 64 * 1024 * 1024) throw new Error('Style file exceeds 64 MiB');
+      const styles = JSON.parse(await file.text());
+      if (!styles || typeof styles !== 'object' || Array.isArray(styles)) throw new Error('Style file must be a JSON object');
+      setError('');
+      const result = await perform('styles.import', { styles });
+      if (result) setNotice(`Imported ${result.count} style(s).`);
+    } catch (err) { setError(err.message || 'Could not read style file'); }
+  }
+  async function exportStyle(id) {
+    const style = data.styles[id];
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'style';
+    try {
+      setError('');
+      await ui.downloadFile(`multiview-style-${safeId}.json`, JSON.stringify({ name: style.name, elements: style.elements || [] }, null, 2), { mimeType: 'application/json' });
+      if (style.background_image) setNotice('The exported style does not include its background image.');
+    } catch (err) { setError(err.message || 'Could not export style'); }
+  }
   if (open && data.styles[open]) return <Editor key={open} id={open} style={data.styles[open]} close={() => setOpen(null)} busy={busy} save={async (payload) => { if (await perform('styles.edit', payload, 'Style saved')) setOpen(null); }} />;
   const ids = [...new Set([...(data.style_order || []), ...Object.keys(data.styles || {})])].filter((id) => data.styles[id]);
   return <Stack><Modal opened={removing !== null} onClose={() => setRemoving(null)} centered title="Remove custom style"><Stack><Text>Remove this style? Layouts using it will need a new style.</Text><Group justify="flex-end"><Button variant="default" onClick={() => setRemoving(null)}>Cancel</Button><Button color="red" onClick={() => { const id = removing; setRemoving(null); perform('styles.edit', { operation: 'remove', id }, 'Style removed'); }}>Remove</Button></Group></Stack></Modal>
-    <Group justify="space-between"><Title order={3}>Custom layout styles</Title><Button loading={busy} onClick={() => perform('styles.edit', { operation: 'add' }, 'Style added')}>Add style</Button></Group>
+    <Group justify="space-between"><Title order={3}>Custom layout styles</Title><Group><Button component="label" variant="default" disabled={busy}>Import styles<input type="file" accept="application/json,.json" hidden onChange={importStyles} /></Button><Button loading={busy} onClick={() => perform('styles.edit', { operation: 'add' }, 'Style added')}>Add style</Button></Group></Group>
+    {error && <Alert color="red" withCloseButton onClose={() => setError('')}>{error}</Alert>}
+    {notice && <Alert color="yellow" withCloseButton onClose={() => setNotice('')}>{notice}</Alert>}
     {ids.length === 0 && <Text c="dimmed">No custom styles yet.</Text>}
-    {ids.map((id) => <Paper key={id} withBorder p="md"><Group justify="space-between"><div><Text fw={600}>{data.styles[id].name || id}</Text><Text size="xs" c="dimmed">{(data.styles[id].elements || []).length} elements</Text></div><Group><Button variant="light" onClick={() => setOpen(id)}>Edit</Button><Button color="red" variant="light" onClick={() => setRemoving(id)}>Remove</Button></Group></Group></Paper>)}
+    <SimpleGrid cols={{ base: 1, xs: 2, md: 3 }}>{ids.map((id) => {
+      const elements = Array.isArray(data.styles[id].elements) ? data.styles[id].elements : [];
+      const count = elements.some((element) => element?.type !== 'static') ? 4 : Math.max(elements.length, 1);
+      let tiles;
+      try { tiles = resolveElements(elements, count); } catch { tiles = null; }
+      return <Paper key={id} withBorder p="md"><Stack><StylePreview tiles={tiles} /><div><Text fw={600}>{data.styles[id].name || id}</Text><Text size="xs" c="dimmed">{elements.length} elements</Text></div><Group><Button variant="light" onClick={() => setOpen(id)}>Edit</Button><Button variant="default" onClick={() => exportStyle(id)}>Export</Button><Button color="red" variant="light" onClick={() => setRemoving(id)}>Remove</Button></Group></Stack></Paper>;
+    })}</SimpleGrid>
   </Stack>;
 }

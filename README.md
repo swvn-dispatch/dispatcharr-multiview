@@ -21,17 +21,31 @@ This project is maintained in my spare time. If it's saved you some headaches, a
 This experimental version uses Dispatcharr plugin pages instead of a separate
 web dashboard. It requires a Dispatcharr build with plugin UI contract 1.
 Enable the plugin and acknowledge its plugin frontend capability. Use the
-Style Editor and Active Multiviews pages in the plugin sidebar. Use the
-native plugin configuration for global settings and multiview layouts. Active
+Layouts, Style Editor, Active Multiviews, and Backup & Restore pages in the plugin sidebar. Use
+native plugin configuration for global settings. Active
 multiviews refresh every 5 seconds while the page is visible. After
 changing layouts, regenerate the M3U and EPG.
 
-The layout editor supports custom static tiles, rows, grids, positioning,
+The style editor supports custom static tiles, rows, grids, positioning,
 resizing, alignment, ordering, and a channel-count preview. Configuration
-import/export and background image management are not included. Existing saved style and image
-settings are preserved. The native plugin settings page remains available.
+Style import and export support JSON files without embedded background images.
+Backup and restore accept current and legacy Multiview JSON backups. Background
+image files are not included in backups or style exports, and style files with
+embedded images are not imported. Existing saved image references are preserved,
+and the legacy API retains its existing background endpoints.
 No separate dashboard port or login is needed; the stream service still uses
 port 9292 internally.
+
+### Legacy API access
+
+For existing integrations, the original `/api/` and `/dash/api/` endpoints
+remain available when **Legacy API Access** is enabled in native settings.
+It is disabled by default. Existing `dash_enabled` and `dash_path` values keep
+their original meaning, including custom API mount paths. The standalone
+dashboard is not restored. The compatibility API keeps its original token
+behavior: authenticated API handlers accept valid Dispatcharr access tokens
+without an additional administrator-role check. Enable and expose it only for
+trusted clients and networks.
 
 ---
 
@@ -64,7 +78,7 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 | Name | Shown in the M3U playlist |
 | Layout Style | Auto Grid, Featured, or Top Featured (see below) |
 | Channel Selection | Classic (dropdowns) or Regex (dynamic match) |
-| Channels | Classic layouts use one table row per tile; regex layouts use a maximum match count. Max 4 recommended. |
+| Channels | Classic layouts use one selector per tile; regex layouts use a maximum match count. Max 4 recommended. |
 | Audio Source | Single channel or All Channels (one AC3 track per tile) |
 | EPG fields | Title, subtitle, categories for the guide entry |
 
@@ -76,7 +90,7 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 
 **Channel selection modes:**
 
-- **Classic:** add one row per channel in the native settings table, in tile order. Use the native configuration to select channels. Native table rows cannot currently be reordered, so change the selected channels to rearrange them. Reload the plugin after changing rows to refresh native audio and EPG channel options; this interrupts active streams.
+- **Classic:** choose channels in the Layouts page, in tile order. Use the arrows to reorder them. Audio and EPG options refresh with the saved layout.
 - **Regex:** enter a pattern (e.g. `TSN\s*\d` or `^CA \|`) matched case-insensitively against channel names. Channels are sorted by channel number. The channel count setting becomes the maximum number of matches to tile.
 
 **Audio source:**
