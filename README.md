@@ -16,27 +16,22 @@ This project is maintained in my spare time. If it's saved you some headaches, a
 
 ---
 
-## Dashboard
+## Plugin pages (experimental)
 
-A mobile-friendly PWA is served at `http://<host>:9292/dash/`. Log in with your Dispatcharr credentials to edit all plugin settings and manage active streams without opening the Dispatcharr admin UI.
+This experimental version uses Dispatcharr plugin pages instead of a separate
+web dashboard. It requires a Dispatcharr build with plugin UI contract 1.
+Enable the plugin and acknowledge its plugin frontend capability. Use the
+Layout Editor and Active Multiviews pages in the plugin sidebar. Use the
+native plugin configuration for global settings and multiview layouts. Active
+multiviews refresh every 30 seconds while the page is visible. After
+changing layouts, regenerate the M3U and EPG.
 
-**Disabled by default.** Enable it via the **Web Dashboard** setting on the plugin settings page, then reload the plugin (or restart Dispatcharr) for the change to take effect.
-
-- **Settings** auto-save as you change them.
-- **Active Multiviews** button (top bar) shows running streams; per-layout reload and per-channel reconnect are available.
-- The plugin settings pane includes **Reload All Active Multiviews** for reloading every running compositor without opening the dashboard.
-- **Refresh** regenerates the M3U and EPG and triggers a Dispatcharr sync.
-- Click the logo (top-left) for links to this repo and Ko-fi support.
-
-Add `9292:9292` to your `docker-compose.yml` ports to expose the dashboard.
-
-The dashboard SPA (`src/dash/ui/`) is React + Mantine, and shares its theme, header bar, login screen, confirm modal, and settings-panel components with the `source-switch` plugin's dashboard via a separate package, `@swvn-dispatch/dispatch-ui-kit`. See [that package's README](https://github.com/swvn-dispatch/plugins/blob/main/ui-kit/README.md) for the component list and local-testing instructions.
-
-```bash
-cd src/dash/ui
-npm install   # needs a personal GitHub Packages PAT — see ui-kit README
-npm run dev
-```
+The layout editor supports custom static tiles, rows, grids, positioning,
+resizing, alignment, ordering, and a channel-count preview. Configuration
+import/export and background image management are not included. Existing saved style and image
+settings are preserved. The native plugin settings page remains available.
+No separate dashboard port or login is needed; the stream service still uses
+port 9292 internally.
 
 ---
 
@@ -81,7 +76,7 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 
 **Channel selection modes:**
 
-- **Classic:** add one row per channel in the native settings table, in tile order. The dashboard retains its channel controls. Native table rows cannot currently be reordered, so change the selected channels to rearrange them. Reload the plugin after changing rows to refresh native audio and EPG channel options; this interrupts active streams.
+- **Classic:** add one row per channel in the native settings table, in tile order. Use the native configuration to select channels. Native table rows cannot currently be reordered, so change the selected channels to rearrange them. Reload the plugin after changing rows to refresh native audio and EPG channel options; this interrupts active streams.
 - **Regex:** enter a pattern (e.g. `TSN\s*\d` or `^CA \|`) matched case-insensitively against channel names. Channels are sorted by channel number. The channel count setting becomes the maximum number of matches to tile.
 
 **Audio source:**

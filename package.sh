@@ -83,24 +83,17 @@ rm -f "${OUTPUT_BASE}"-*.zip 2>/dev/null || true
 # PyAV is NOT bundled in the zip (it would blow Dispatcharr's 200MB import limit);
 # it is installed on demand into the host-provided durable data directory.
 
-# Build the dashboard (React/Vite source in src/dash/ui/ -> built output in src/dash/static/)
-if [ -d "$SRC_DIR/dash/ui" ]; then
-    echo "=== Building dashboard ==="
-    (cd "$SRC_DIR/dash/ui" && npm install --silent && npm run build)
-fi
-
 # Copy source to temp dir with plugin name
 cp -r "$SRC_DIR" "$TEMP_DIR/$PLUGIN_NAME"
 
 # Create package
 echo "Creating package..."
 cd "$TEMP_DIR"
-# Exclude: compiled Python, caches, macOS attrs, vendored PyAV wheels, dashboard source tree
+# Exclude compiled Python, caches, macOS attrs, vendored PyAV wheels and runtime data
 zip -q -r "$OLDPWD/$OUTPUT_FILE" "$PLUGIN_NAME" \
     -x "*.pyc" -x "*__pycache__*" -x "*.DS_Store" \
     -x "*/vendor/*" \
-    -x "*/style_backgrounds/*" -x "*/multiview.m3u" -x "*/multiview_epg.xml" \
-    -x "*/dash/ui/*"
+    -x "*/style_backgrounds/*" -x "*/multiview.m3u" -x "*/multiview_epg.xml"
 cd "$OLDPWD"
 
 # Clean up temp directory

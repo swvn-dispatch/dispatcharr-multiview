@@ -58,32 +58,8 @@ CHUNK_SIZE = 65536
 _WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compositor_worker.py")
 
 _server_instance = None
-_dash_api = None
 _LIVE_RELOAD_INTERVALS = {"15": 15, "30": 30, "60": 60, "120": 120, "300": 300}
 _native_subprocess = None
-
-
-def _load_dash_api():
-    """Load src/dash/api.py using the same file-path loader as other submodules."""
-    global _dash_api
-    if _dash_api is not None:
-        return _dash_api
-    import importlib.util
-    import sys
-    # Derive a stable module name from this module's own name
-    parent = __name__.rsplit(".", 1)[0] if "." in __name__ else __name__
-    mod_name = f"{parent}.dash_api"
-    if mod_name in sys.modules:
-        _dash_api = sys.modules[mod_name]
-        return _dash_api
-    api_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dash", "api.py")
-    spec = importlib.util.spec_from_file_location(mod_name, api_path)
-    mod = importlib.util.module_from_spec(spec)
-    mod.__builtins__ = __builtins__
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    _dash_api = mod
-    return _dash_api
 
 
 def _python_exe() -> str:
@@ -183,24 +159,6 @@ def _live_reload_signature(cfg: dict) -> dict:
     ]
     return signature
 
-
-def _normalized_dash_path() -> str:
-    """Return the configured mount path, normalized to e.g. '/dash' (no trailing slash).
-
-    Unlike force-fallback, this always returns a non-empty path -- this
-    server also handles /stream/* and /internal/realsrc/* for the actual
-    multiview output, so an empty (root-mount) dash_path isn't supported
-    here; it would make the dashboard's catch-all static serving swallow
-    those routes. Falls back to the default if configured as empty/"/".
-    """
-    raw = (_settings().get("dash_path") or "/dash").strip()
-    if not raw.startswith("/"):
-        raw = "/" + raw
-    raw = raw.rstrip("/")
-    return raw or "/dash"
-
-
-# --- audio track labeling (unchanged; see lessons OLD notes) ------------------
 
 def _lang_code(name: str) -> str:
     name = re.sub(r'^[A-Z0-9]{2,5}\s*[|–—-]\s*', '', name)
@@ -324,6 +282,35 @@ class MultiviewServer:
                 status, data = "405 Method Not Allowed", {"error": "method not allowed"}
             start_response(status, [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
             return [json.dumps(data).encode()]
+        if path == "/internal/page-streams":
+            if deny := self._loopback_only(loopback, start_response):
+                return deny
+            if environ.get("HTTP_ORIGIN") or environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower() != "application/json" or environ.get("REQUEST_METHOD") != "POST":
+                start_response("403 Forbidden", [("Content-Type", "text/plain")])
+                return [b"Forbidden\n"]
+            try:
+                length = int(environ.get("CONTENT_LENGTH") or 0)
+                if length < 2 or length > 1024:
+                    raise ValueError("Invalid request size")
+                data = json.loads(environ["wsgi.input"].read(length))
+                command = data.get("command")
+                layout = data.get("layout")
+                if command == "list":
+                    result = {"active": self.get_active_streams()}
+                elif command in ("reload", "reconnect") and isinstance(layout, str) and re.fullmatch(r"[0-9a-f]{8}", layout):
+                    if command == "reload":
+                        result = {"killed": self.kill_stream(layout)}
+                    elif type(data.get("channel")) is int and 0 <= data["channel"] < 128:
+                        result = {"reconnected": self.reconnect_channel(layout, data["channel"])}
+                    else:
+                        raise ValueError("Invalid channel")
+                else:
+                    raise ValueError("Invalid command")
+                start_response("200 OK", [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
+                return [json.dumps(result).encode()]
+            except (ValueError, TypeError, KeyError):
+                start_response("400 Bad Request", [("Content-Type", "application/json")])
+                return [b'{"error":"Invalid request"}']
         if path == "/internal/reload":
             if deny := self._loopback_only(loopback, start_response):
                 return deny
@@ -355,57 +342,6 @@ class MultiviewServer:
                 return deny
             return self._serve_realsrc(path[len("/internal/realsrc/"):], start_response)
 
-        dash_path = _normalized_dash_path()
-        is_dash_path = path == dash_path or path.startswith(dash_path + "/") or path.startswith("/api/")
-        if is_dash_path and _settings().get("dash_enabled", "disabled") != "enabled":
-            start_response("404 Not Found", [("Content-Type", "text/plain")])
-            return [b"Not Found\n"]
-
-        # Redirect the bare mount root (no trailing slash) so the browser's
-        # location bar ends in "/" -- the SPA build uses relative asset paths,
-        # which resolve against the current document's directory.
-        if path == dash_path:
-            start_response("302 Found", [("Location", dash_path + "/")])
-            return [b""]
-
-        if path.startswith(dash_path + "/api/"):
-            return self._handle_api(path[len(dash_path):], environ, start_response)
-
-        if path.startswith(dash_path + "/"):
-            sub = path[len(dash_path):] or "/"
-            return _load_dash_api().serve_static(dash_path, sub, start_response)
-
-        if path.startswith("/api/"):
-            return self._handle_api(path, environ, start_response)
-
-        start_response("404 Not Found", [("Content-Type", "text/plain")])
-        return [b"Not Found\n"]
-
-    # --------------------------------------------------------------- handlers
-
-    def _handle_api(self, path, environ, start_response):
-        api = _load_dash_api()
-        api._server = self  # inject current server so handlers can call kill_active_streams etc.
-        if path == "/api/auth/token":
-            return api.handle_auth_token(environ, start_response)
-        if path == "/api/auth/refresh":
-            return api.handle_auth_refresh(environ, start_response)
-        if path == "/api/config":
-            return api.handle_config(environ, start_response)
-        if path == "/api/channels":
-            return api.handle_channels(environ, start_response)
-        if path == "/api/fields":
-            return api.handle_fields(environ, start_response)
-        if path == "/api/refresh":
-            return api.handle_refresh(environ, start_response)
-        if path == "/api/streams":
-            return api.handle_streams_list(environ, start_response)
-        if path == "/api/streams/restart":
-            return api.handle_streams_restart(environ, start_response)
-        if path == "/api/styles/preview":
-            return api.handle_styles_preview(environ, start_response)
-        if path == "/api/styles/background":
-            return api.handle_style_background(environ, start_response)
         start_response("404 Not Found", [("Content-Type", "text/plain")])
         return [b"Not Found\n"]
 
