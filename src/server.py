@@ -238,6 +238,31 @@ def _channel_logo(ch) -> "str | None":
     return None
 
 
+def _layout_channels(settings, layout_id, ch_count):
+    """Resolve channels in the order used by the streaming compositor."""
+    from apps.channels.models import Channel
+
+    if settings.get(f"multiview_{layout_id}_selector_type", "classic") == "regex":
+        pattern = settings.get(f"multiview_{layout_id}_regex_pattern", "").strip()
+        if not pattern:
+            raise LookupError(f"Layout {layout_id} is in regex mode but has no pattern configured")
+        excluded = _mvconfig._get_multiview_channel_ids() | _mvconfig._get_streamless_channel_ids()
+        regex_sort = settings.get(f"multiview_{layout_id}_regex_sort", "channel_number")
+        matched = list(Channel.objects.select_related("logo").filter(name__iregex=pattern).exclude(id__in=excluded))
+        matched.sort(key=lambda ch: regex_sort_key(pattern, ch.name, ch.channel_number, regex_sort))
+        return matched[:ch_count]
+    channels = []
+    for m in range(1, ch_count + 1):
+        ch_id_str = settings.get(f"multiview_{layout_id}_channel_{m}", "_none")
+        if not ch_id_str or ch_id_str == "_none":
+            continue
+        try:
+            channels.append(Channel.objects.select_related("logo").get(id=int(ch_id_str)))
+        except Channel.DoesNotExist:
+            logger.warning(f"Layout {layout_id} slot {m}: id={ch_id_str} not found, skipping")
+    return channels
+
+
 class MultiviewServer:
     def __init__(self, host: str, port: int, data_dir: str, dispatch_task=None):
         self.host = host
@@ -828,8 +853,6 @@ class MultiviewServer:
         tiles: list of {"id": channel_id, "name": str, "logo": str|None}. At
         least 2 required.
         """
-        from apps.channels.models import Channel
-
         settings = _settings()
         n = layout_id  # short alias for the log/error messages below
 
@@ -839,38 +862,11 @@ class MultiviewServer:
         layout = settings.get(f"multiview_{layout_id}_layout", "auto")
         selector_type = settings.get(f"multiview_{layout_id}_selector_type", "classic")
 
-        tiles = []
-        if selector_type == "regex":
-            pattern = settings.get(f"multiview_{layout_id}_regex_pattern", "").strip()
-            if not pattern:
-                raise LookupError(f"Layout {n} is in regex mode but has no pattern configured")
-            excluded = _mvconfig._get_multiview_channel_ids() | _mvconfig._get_streamless_channel_ids()
-            regex_sort = settings.get(f"multiview_{layout_id}_regex_sort", "channel_number")
-            matched = list(
-                Channel.objects.select_related("logo").filter(name__iregex=pattern)
-                .exclude(id__in=excluded)
-            )
-            matched.sort(key=lambda ch: regex_sort_key(
-                pattern, ch.name, ch.channel_number, regex_sort,
-            ))
-            matched = matched[:ch_count]
-            for ch in matched:
-                tiles.append({"id": ch.id, "name": ch.name, "logo": _channel_logo(ch)})
-            audio_source = settings.get(f"multiview_{layout_id}_audio_source", "0")
-            if audio_source in ("regex_first", "regex_lowest"):
-                audio_source = "0"
-        else:
-            for m in range(1, ch_count + 1):
-                ch_id_str = settings.get(f"multiview_{layout_id}_channel_{m}", "_none")
-                if not ch_id_str or ch_id_str == "_none":
-                    continue
-                try:
-                    ch = Channel.objects.select_related("logo").get(id=int(ch_id_str))
-                except Channel.DoesNotExist:
-                    logger.warning(f"Layout {n} slot {m}: id={ch_id_str} not found, skipping")
-                    continue
-                tiles.append({"id": ch.id, "name": ch.name, "logo": _channel_logo(ch)})
-            audio_source = settings.get(f"multiview_{layout_id}_audio_source", "0")
+        channels = _layout_channels(settings, layout_id, ch_count)
+        tiles = [{"id": ch.id, "name": ch.name, "logo": _channel_logo(ch)} for ch in channels]
+        audio_source = settings.get(f"multiview_{layout_id}_audio_source", "0")
+        if selector_type == "regex" and audio_source in ("regex_first", "regex_lowest"):
+            audio_source = "0"
 
         if len(tiles) < 2:
             raise LookupError(

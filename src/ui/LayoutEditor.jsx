@@ -50,7 +50,7 @@ function ChannelRows({ id, fields, values, rowIds, busy, edit }) {
   </Stack></Paper>;
 }
 
-export default function LayoutEditor({ data, busy, perform }) {
+export default function LayoutEditor({ data, busy, perform, ui }) {
   const [remove, setRemove] = useState(null);
   const [open, setOpen] = useState(null);
   const [notice, setNotice] = useState('');
@@ -110,7 +110,7 @@ export default function LayoutEditor({ data, busy, perform }) {
         const preview = data.previews?.[id]?.[style];
         const name = title(id, index);
         return <Paper key={id} withBorder radius="md" p="md"><Stack gap="sm">
-          <StylePreview tiles={preview?.tiles} fallback={preview?.fallback} />
+          <StylePreview tiles={preview?.tiles} fallback={preview?.fallback} targets={data.targets?.[id] || []} ui={ui} />
           <div><Text fw={600}>{name}</Text><Text size="xs" c="dimmed">{styleName} · {selector === 'regex' ? 'Regex' : 'Classic'}{count != null ? ` · ${count} ${selector === 'regex' ? 'maximum' : 'channels'}` : ''}</Text></div>
           <Group gap="xs" wrap="wrap"><Button size="xs" variant="light" onClick={() => setOpen(id)} aria-label={`Edit ${name}`}>Edit</Button>
             <Button size="xs" variant="default" disabled={busy || index === 0} onClick={() => edit({ operation: 'move', layout: id, step: -1 })} aria-label={`Move ${name} up`}>↑</Button>

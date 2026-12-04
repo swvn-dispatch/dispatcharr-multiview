@@ -19,12 +19,20 @@ def list_layouts(context):
             grouped[match.group(1)].append(field)
             values[key] = settings.get(key, field.get('default'))
     previews = {}
+    targets = {}
     registry = settings.get('multiview_custom_layouts', {})
     if not isinstance(registry, dict):
         registry = {}
     for layout_id, layout_fields in grouped.items():
         count = settings.get(f'multiview_{layout_id}_channel_count', 4)
         count = count if type(count) is int and 1 <= count <= 9 else 4
+        try:
+            from .server import _layout_channels
+            channels = _layout_channels(settings, layout_id, count)
+            targets[layout_id] = [{'name': ch.name, 'logo_id': ch.logo_id} for ch in channels]
+        except Exception:
+            targets[layout_id] = []
+        preview_count = len(targets[layout_id]) if len(targets[layout_id]) >= 2 else count
         style_field = next((field for field in layout_fields if field['id'] == f'multiview_{layout_id}_layout'), None)
         previews[layout_id] = {}
         for option in (style_field or {}).get('options', []):
@@ -33,8 +41,8 @@ def list_layouts(context):
                 fallback = False
                 if style.startswith('custom:'):
                     elements = (registry.get(style[7:]) or {}).get('elements')
-                    fallback = not elements or not layouts._resolve_elements(elements, count, 1920, 1080)
-                rects = layouts.tile_rects(style, count, 1920, 1080, registry)
+                    fallback = not elements or not layouts._resolve_elements(elements, preview_count, 1920, 1080)
+                rects = layouts.tile_rects(style, preview_count, 1920, 1080, registry)
                 previews[layout_id][style] = {
                     'tiles': [[x / 1920, y / 1080, w / 1920, h / 1080] for x, y, w, h, *_ in rects],
                     'fallback': fallback,
@@ -43,7 +51,7 @@ def list_layouts(context):
                 previews[layout_id][style] = None
     row_ids = {layout_id: [row.get('_row_id') for row in settings.get(f'multiview_{layout_id}_channels', [])]
                for layout_id in grouped}
-    return {'order': list(grouped), 'fields': grouped, 'values': values, 'previews': previews, 'row_ids': row_ids}
+    return {'order': list(grouped), 'fields': grouped, 'values': values, 'previews': previews, 'row_ids': row_ids, 'targets': targets}
 
 
 def edit_layout(params, context):
