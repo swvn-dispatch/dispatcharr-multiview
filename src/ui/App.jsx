@@ -58,7 +58,7 @@ export default function App({ page, ui }) {
       {page !== 'backup' && <Button variant="default" onClick={load} loading={busy}>Refresh page</Button>}</Group>
     {error && <Alert color="red" title="Multiview error" withCloseButton onClose={() => setError('')}>{error}</Alert>}
     {page === 'streams' ? streams === null ? <Loader /> : streams.length === 0 ? <Text c="dimmed">No active multiviews.</Text> : streams.map((stream) => <Paper key={stream.n} withBorder p="md"><Stack>
-      <Group justify="space-between"><Text fw={600}>Layout {stream.n}</Text><Button variant="light" color="orange" loading={busy} onClick={() => perform('streams.command', { command: 'reload', layout: stream.n }, 'Reload requested')}>Reload layout</Button></Group>
+      <Group justify="space-between"><Text fw={600}>{stream.name || 'Unknown layout'}</Text><Button variant="light" color="orange" loading={busy} onClick={() => perform('streams.command', { command: 'reload', layout: stream.n }, 'Reload requested')}>Reload layout</Button></Group>
       {(stream.channels || []).map((channel) => <Group key={channel.idx} justify="space-between"><Text>{channel.name}</Text><Button size="xs" variant="default" loading={busy} onClick={() => perform('streams.command', { command: 'reconnect', layout: stream.n, channel: channel.idx }, 'Reconnect requested')}>Reconnect</Button></Group>)}
     </Stack></Paper>) : page === 'backup' ? <BackupPage ui={ui} perform={perform} busy={busy} /> : !data ? <Loader /> : page === 'layouts' ? <LayoutEditor data={data} perform={perform} busy={busy} ui={ui} /> : <StyleEditor data={data} perform={perform} busy={busy} ui={ui} />}
   </Stack>;

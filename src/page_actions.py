@@ -41,6 +41,16 @@ def run(action, params, context):
             result = json.loads(response.read(1024 * 1024))
             if response.status != 200:
                 raise ValueError('Stream service rejected the request')
+            if action == 'streams.list':
+                settings = config.load_settings()
+                order = settings.get('multiview_order', [])
+                positions = {layout_id: index + 1 for index, layout_id in enumerate(order)}
+                for stream in result.get('active', []):
+                    layout_id = stream.get('n')
+                    name = settings.get(f'multiview_{layout_id}_name')
+                    stream['name'] = name if isinstance(name, str) and name.strip() else (
+                        f'Multiview {positions[layout_id]}' if layout_id in positions else 'Unknown layout'
+                    )
             return result
         finally:
             conn.close()
