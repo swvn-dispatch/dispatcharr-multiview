@@ -408,11 +408,13 @@ class MultiviewServer:
             return self._serve_realsrc(path[len("/internal/realsrc/"):], start_response)
 
         dash_path = _normalized_dash_path()
-        if path.startswith("/api/") or path.startswith(dash_path + "/api/"):
+        mount = next((prefix for prefix in sorted({dash_path, "/dash"}, key=len, reverse=True)
+                      if path.startswith(prefix + "/api/")), None)
+        if path.startswith("/api/") or mount is not None:
             if _settings().get("dash_enabled", "disabled") != "enabled":
                 start_response("404 Not Found", [("Content-Type", "text/plain")])
                 return [b"Not Found\n"]
-            return self._handle_api(path[len(dash_path):] if path.startswith(dash_path + "/api/") else path, environ, start_response)
+            return self._handle_api(path[len(mount):] if mount is not None else path, environ, start_response)
         start_response("404 Not Found", [("Content-Type", "text/plain")])
         return [b"Not Found\n"]
 

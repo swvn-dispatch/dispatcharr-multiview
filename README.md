@@ -39,8 +39,9 @@ port 9292 internally.
 ### API access
 
 Enable **API Access** in native settings to use the `/api/` endpoints on port
-9292. Access is disabled by default. The configured API mount path also works,
-for example `/dash/api/` by default. The standalone dashboard is not restored.
+9292. Access is disabled by default. The `/dash/api/` compatibility path and
+any previously configured custom API mount path also work. The mount path is
+no longer shown in native settings. The standalone dashboard is not restored.
 
 Send an active Dispatcharr administrator's user API key in the `X-API-Key`
 header or as `Authorization: ApiKey <key>`. Dispatcharr's API key validation,

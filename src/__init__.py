@@ -213,28 +213,22 @@ class Plugin:
         api_fields = []
         for field in fields:
             field_id = field.get("id", "")
-            if field_id == "multiview_count" or field_id.startswith("multiview_") or field_id.startswith("_multiview_"):
+            if field_id in ("multiview_count", "dash_path") or field_id.startswith("multiview_") or field_id.startswith("_multiview_"):
                 continue
             if field_id == "dash_enabled":
                 field = {**field, "label": "API Access", "description": (
                     "Allow authenticated access to the Multiview API on port 9292."
                 ), "section": "_api_access_header"}
-            elif field_id == "dash_path":
-                field = {**field, "label": "API Mount Path", "description": (
-                    "Additional mount for API clients, such as /dash/api/. "
-                    "The /api/ routes remain available when API access is enabled."
-                ), "section": "_api_access_header"}
-            if field_id in ("dash_enabled", "dash_path"):
+            if field_id == "dash_enabled":
                 api_fields.append(field)
-                if field_id == "dash_enabled":
-                    api_fields.extend([
+                api_fields.extend([
                         {"id": "_api_usage", "type": "info", "label": "Usage", "section": "_api_access_header",
                          "description": "Use http://<host>:9292/api/ from a trusted network. Expose port 9292 if needed and use HTTPS through a trusted reverse proxy for remote access."},
                         {"id": "_api_auth", "type": "info", "label": "Authentication", "section": "_api_access_header",
                          "description": "Send an active Dispatcharr administrator's user API key in X-API-Key or Authorization: ApiKey. Existing valid JWT bearer tokens also grant full API access."},
                         {"id": "_api_endpoints", "type": "info", "label": "Endpoints", "section": "_api_access_header",
                          "description": "GET /api/config, /api/channels, /api/fields and /api/streams. POST /api/refresh and /api/streams/restart. Configuration updates and style endpoints are also available."},
-                    ])
+                ])
                 continue
             result.append(field)
         if api_fields:

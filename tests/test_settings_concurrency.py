@@ -91,6 +91,11 @@ class SettingsConcurrencyTests(unittest.TestCase):
         self.assertEqual(self.settings["second"], 2)
         self.assertEqual(self.settings["multiview_old_name"], "Existing")
 
+    def test_unrelated_settings_update_preserves_hidden_api_mount_path(self):
+        self.settings['dash_path'] = '/custom'
+        config.update_settings({'output_fps': '30'})
+        self.assertEqual(self.settings['dash_path'], '/custom')
+
     def test_layout_additions_are_serialized_and_keep_existing_settings(self):
         self.settings = {"multiview_order": ["12345678"], "multiview_count": 1,
                          "multiview_12345678_name": "Existing", "other": "preserved"}

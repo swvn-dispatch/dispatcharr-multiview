@@ -22,7 +22,7 @@ class LegacyAPICompatibilityTests(unittest.TestCase):
             '/styles/background': 'handle_style_background',
         }
         for path, handler in routes.items():
-            for prefix in ('/api', '/legacy/api'):
+            for prefix in ('/api', '/dash/api', '/legacy/api'):
                 with self.subTest(path=path, prefix=prefix), \
                      patch.object(server, '_settings', return_value={'dash_enabled': 'enabled', 'dash_path': '/legacy'}), \
                      patch.object(server, '_load_dash_api', return_value=api), \
