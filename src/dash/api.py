@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 import re
+from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ _PLUGIN_KEY = "multiview"
 _CORS_HEADERS = [
     ("Access-Control-Allow-Origin", "*"),
     ("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+    ("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key"),
 ]
 
 
@@ -55,6 +56,19 @@ def _read_body(environ) -> bytes:
 
 def _verify_token(environ) -> bool:
     auth = environ.get("HTTP_AUTHORIZATION", "")
+    if environ.get("HTTP_X_API_KEY") or auth.lower().startswith("apikey "):
+        try:
+            from apps.accounts.authentication import ApiKeyAuthentication
+            from apps.accounts.permissions import IsAdmin
+            request = SimpleNamespace(META=environ, headers={'authorization': auth})
+            result = ApiKeyAuthentication().authenticate(request)
+            if not result:
+                return False
+            request.user = result[0]
+            return bool(IsAdmin().has_permission(request, None))
+        except Exception:
+            # Fail closed for invalid, inactive, rate-limited or unavailable keys.
+            return False
     if not auth.startswith("Bearer "):
         return False
     token = auth[7:]

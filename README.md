@@ -32,20 +32,31 @@ Style import and export support JSON files without embedded background images.
 Backup and restore accept current and legacy Multiview JSON backups. Background
 image files are not included in backups or style exports, and style files with
 embedded images are not imported. Existing saved image references are preserved,
-and the legacy API retains its existing background endpoints.
+and the API retains its existing background endpoints.
 No separate dashboard port or login is needed; the stream service still uses
 port 9292 internally.
 
-### Legacy API access
+### API access
 
-For existing integrations, the original `/api/` and `/dash/api/` endpoints
-remain available when **Legacy API Access** is enabled in native settings.
-It is disabled by default. Existing `dash_enabled` and `dash_path` values keep
-their original meaning, including custom API mount paths. The standalone
-dashboard is not restored. The compatibility API keeps its original token
-behavior: authenticated API handlers accept valid Dispatcharr access tokens
-without an additional administrator-role check. Enable and expose it only for
-trusted clients and networks.
+Enable **API Access** in native settings to use the `/api/` endpoints on port
+9292. Access is disabled by default. The configured API mount path also works,
+for example `/dash/api/` by default. The standalone dashboard is not restored.
+
+Send an active Dispatcharr administrator's user API key in the `X-API-Key`
+header or as `Authorization: ApiKey <key>`. Dispatcharr's API key validation,
+failed-attempt limits, and UI network-access rules apply. Existing JWT bearer
+tokens remain supported for compatibility and grant full API access without
+an additional administrator-role check. Enable and expose this API only for
+trusted clients and networks, and use HTTPS through a trusted reverse proxy for
+remote access. For example:
+
+```bash
+curl -H "X-API-Key: $DISPATCHARR_API_KEY" http://localhost:9292/api/streams
+```
+
+Read configuration, channels, fields, and streams with `GET /api/config`,
+`/api/channels`, `/api/fields`, and `/api/streams`. Regenerate the M3U and EPG
+with `POST /api/refresh`, or restart active streams with `POST /api/streams/restart`.
 
 ---
 

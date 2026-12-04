@@ -40,8 +40,19 @@ class NativeSectionsTests(unittest.TestCase):
         by_id = {field['id']: field for field in fields}
         self.assertNotIn('multiview_count', by_id)
         self.assertFalse(any('12345678' in field_id for field_id in by_id))
-        self.assertEqual(by_id['dash_enabled']['label'], 'Legacy API Access')
+        self.assertEqual(by_id['dash_enabled']['label'], 'API Access')
         self.assertEqual(by_id['dash_enabled']['default'], 'disabled')
+        self.assertNotIn('Disabled by default. The standalone web dashboard is not included.', by_id['dash_enabled']['description'])
+        self.assertEqual(by_id['_api_access_header'], {'id': '_api_access_header', 'type': 'section', 'label': 'API Access', 'collapsed': True})
+        self.assertEqual(by_id['dash_enabled']['section'], '_api_access_header')
+        self.assertEqual(by_id['dash_path']['section'], '_api_access_header')
+        ids = [field['id'] for field in fields]
+        self.assertLess(ids.index('_video_settings_header'), ids.index('_api_access_header'))
+        self.assertLess(ids.index('_api_access_header'), ids.index('dash_enabled'))
+        self.assertEqual([by_id[key]['label'] for key in ('_api_usage', '_api_auth', '_api_endpoints')], ['Usage', 'Authentication', 'Endpoints'])
+        self.assertTrue(all(by_id[key]['section'] == '_api_access_header' for key in ('_api_usage', '_api_auth', '_api_endpoints')))
+        self.assertLess(ids.index('dash_enabled'), ids.index('_api_usage'))
+        self.assertLess(ids.index('_api_endpoints'), ids.index('dash_path'))
 
 
 if __name__ == "__main__":

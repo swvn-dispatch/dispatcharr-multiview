@@ -1,5 +1,7 @@
 """The legacy API paths and enablement semantics remain available without the PWA."""
 import json
+import sys
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -67,3 +69,34 @@ class LegacyAPICompatibilityTests(unittest.TestCase):
         self.assertEqual(response.call_args.args[0], '200 OK')
         self.assertIn('dash_enabled', {field['id'] for field in data['global']})
         self.assertIn('multiview_12345678_name', {field['id'] for field in data['layouts'][0]['fields']})
+
+    def test_api_key_auth_uses_dispatcharr_authentication_and_admin_permissions(self):
+        authentication = types.ModuleType('apps.accounts.authentication')
+        permissions = types.ModuleType('apps.accounts.permissions')
+        user = object()
+        authenticator = Mock()
+        authenticator.authenticate.return_value = (user, None)
+        authentication.ApiKeyAuthentication = Mock(return_value=authenticator)
+        permission = Mock()
+        permission.has_permission.return_value = True
+        permissions.IsAdmin = Mock(return_value=permission)
+        with patch.dict(sys.modules, {'apps': types.ModuleType('apps'), 'apps.accounts': types.ModuleType('apps.accounts'),
+                                     'apps.accounts.authentication': authentication, 'apps.accounts.permissions': permissions}):
+            for environ in ({'HTTP_X_API_KEY': 'example', 'REMOTE_ADDR': '192.0.2.1'},
+                            {'HTTP_AUTHORIZATION': 'ApiKey example', 'REMOTE_ADDR': '192.0.2.1'}):
+                self.assertTrue(api._verify_token(environ))
+                request = authenticator.authenticate.call_args.args[0]
+                self.assertIs(request.META, environ)
+                self.assertIs(request.user, user)
+                permission.has_permission.assert_called_with(request, None)
+            permission.has_permission.return_value = False
+            self.assertFalse(api._verify_token({'HTTP_X_API_KEY': 'standard-user-key'}))
+            authenticator.authenticate.side_effect = ValueError('invalid or rate limited')
+            self.assertFalse(api._verify_token({'HTTP_X_API_KEY': 'invalid'}))
+            self.assertFalse(api._verify_token({'HTTP_X_API_KEY': 'invalid', 'HTTP_AUTHORIZATION': 'Bearer valid'}))
+
+    def test_cors_allows_api_key_header(self):
+        response = Mock()
+        api.cors_preflight(response)
+        headers = dict(response.call_args.args[1])
+        self.assertIn('X-API-Key', headers['Access-Control-Allow-Headers'])
