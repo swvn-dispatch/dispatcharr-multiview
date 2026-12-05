@@ -194,8 +194,10 @@ class PyavAutoInstallTests(unittest.TestCase):
         instance = server.MultiviewServer("127.0.0.1", 9292, self.data_dir)
         gevent = types.ModuleType("gevent")
         gevent.spawn = unittest.mock.Mock()
+        gevent.Timeout = unittest.mock.MagicMock()
         start_compositor = unittest.mock.Mock()
-        config = {"out_w": 1920, "out_h": 1080, "fps": 30}
+        start_compositor.return_value.stdout.read.return_value = (b"\x47" + b"\x00" * 187) * 3
+        config = {"out_w": 1920, "out_h": 1080, "fps": 30, "tiles": []}
         with (
             patch.dict(sys.modules, {"gevent": gevent}),
             patch.object(server, "_start_compositor", start_compositor),
