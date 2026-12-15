@@ -49,6 +49,14 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 - Source channels are fetched through Dispatcharr's internal live proxy so they appear in stream stats and respect stream profiles.
 - A per-channel PTS rate limiter ensures playback stays at realtime regardless of how fast the host machine or source proxy delivers packets. Audio is aligned to the video PTS clock at startup and the audio buffer is flushed on reconnect to keep lip-sync stable.
 
+### Startup failures
+
+Multiview waits up to 30 seconds for MPEG-TS output before returning a successful stream response. Empty, invalid, or timed-out startup output returns HTTP 503 with a `Retry-After` header. Only one worker may start or run for a layout at a time.
+
+Failed starts and streams that end within their first 30 seconds trigger per-layout retry delays of 5 seconds, then 10 seconds. After three consecutive failures, the layout enters a 120-second cooldown. Requests during these delays do not start workers or open source channels, even if the player ignores `Retry-After`. The next request after cooldown can try again; Multiview does not retry on its own. A stream lasting at least 30 seconds clears the failure history when it ends. Normal player disconnects and manual reloads do not count as failures.
+
+Worker cleanup closes its tile requests and stops any remaining encoder processes. Logs include the exit status before a forced kill, the final exit status, and a bounded tail of worker stderr for failed streams. These protections limit the impact of a startup failure; they do not repair a broken GPU driver or encoder configuration.
+
 ## Configuration
 
 **Global settings** apply to all layouts:

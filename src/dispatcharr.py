@@ -138,21 +138,19 @@ def live_stream(channel_id):
         user_agent=USER_AGENT, user=None, output_format="mpegts",
     )
 
-    try:
-        buffer = proxy.get_buffer(channel_id)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"multiview: get_buffer failed for {channel_id}: {e}")
-        _safe_remove(client_manager, client_id)
-        return
-
-    logger.info(f"multiview: streaming channel {channel_id} as client {client_id}")
-    gen = MultiviewStreamGenerator(
-        channel_id, client_id, CLIENT_IP, USER_AGENT,
-        channel_initializing=True, user=None, buffer=buffer,
-    ).generate()
-
+    gen = None
     end_reason = "source stream ended"
     try:
+        try:
+            buffer = proxy.get_buffer(channel_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"multiview: get_buffer failed for {channel_id}: {e}")
+            return
+        logger.info(f"multiview: streaming channel {channel_id} as client {client_id}")
+        gen = MultiviewStreamGenerator(
+            channel_id, client_id, CLIENT_IP, USER_AGENT,
+            channel_initializing=True, user=None, buffer=buffer,
+        ).generate()
         for chunk in gen:
             if chunk:
                 yield chunk
@@ -164,7 +162,8 @@ def live_stream(channel_id):
         raise
     finally:
         try:
-            gen.close()
+            if gen is not None:
+                gen.close()
         except Exception:
             pass
         _safe_remove(client_manager, client_id)

@@ -20,14 +20,18 @@ logic is needed here.
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import types
 import time
 import uuid
+from collections import deque
 from contextvars import copy_context
+from urllib.parse import parse_qs
 
 from . import config as _mvconfig
 from . import dispatcharr as _dispatcharr
@@ -55,12 +59,67 @@ def _parse_resolution(settings: dict) -> tuple:
         return 1920, 1080
 
 CHUNK_SIZE = 65536
+STARTUP_TIMEOUT = 30
+STARTUP_PACKETS = 3
+STABLE_STREAM_SECONDS = 30
+FAILURE_BACKOFF_SECONDS = 5
+CIRCUIT_FAILURES = 3
+CIRCUIT_COOLDOWN_SECONDS = 120
+EXIT_GRACE_SECONDS = 0.5
+KILL_WAIT_SECONDS = 2
+STDERR_DRAIN_SECONDS = 0.5
 _WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compositor_worker.py")
 
 _server_instance = None
 _dash_api = None
 _LIVE_RELOAD_INTERVALS = {"15": 15, "30": 30, "60": 60, "120": 120, "300": 300}
 _native_subprocess = None
+
+
+class _ClosingIterator:
+    """Run cleanup even when a WSGI response is closed before first iteration."""
+
+    def __init__(self, iterable, cleanup):
+        self._iterator = iter(iterable)
+        self._cleanup = cleanup
+        self._closed = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._closed:
+            raise StopIteration
+        try:
+            return next(self._iterator)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            close = getattr(self._iterator, "close", None)
+            if close:
+                close()
+        finally:
+            self._cleanup()
+
+
+class _StartupFailure(Exception):
+    pass
+
+
+def _wait_compositor(proc, timeout):
+    """Keep expected wait timeouts out of gevent's thread-pool error logger."""
+    try:
+        return proc.wait(timeout=timeout)
+    except (subprocess.TimeoutExpired,
+            getattr(_native_subprocess, "TimeoutExpired", subprocess.TimeoutExpired)):
+        # The private subprocess module has its own exception classes.
+        return None
 
 
 def _load_dash_api():
@@ -126,16 +185,20 @@ def _start_compositor(cmd, env):
         native.os = native_os
         _native_subprocess = native
     proc = _native_subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, env=env, bufsize=0)
+                                   stderr=subprocess.PIPE, env=env, bufsize=0,
+                                   start_new_session=True)
     try:
         proc.stdin = FileObjectPosix(proc.stdin, mode="wb")
         proc.stdout = FileObjectPosix(proc.stdout, mode="rb")
         proc.stderr = FileObjectPosix(proc.stderr, mode="rb")
     except Exception:
         try:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             from gevent import get_hub
-            get_hub().threadpool.apply(proc.wait)
+            get_hub().threadpool.apply(_wait_compositor, (proc, KILL_WAIT_SECONDS))
         finally:
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 pipe.close()
@@ -252,6 +315,9 @@ class MultiviewServer:
         self.running = False
         self._active_procs: dict = {}  # proc -> layout_n
         self._diagnostic_sample = None
+        self._layout_workers = {}  # layout -> reservation token, held through cleanup
+        self._worker_sources = {}  # reservation token -> tile request greenlets
+        self._layout_failures = {}
 
     # ------------------------------------------------------------------ WSGI
 
@@ -269,19 +335,19 @@ class MultiviewServer:
 
         def contextual_response():
             iterator = context.run(iter, response)
-            try:
-                while True:
-                    try:
-                        chunk = context.run(next, iterator)
-                    except StopIteration:
-                        return
-                    yield chunk
-            finally:
-                close = getattr(response, "close", None)
-                if close:
-                    context.run(close)
+            while True:
+                try:
+                    chunk = context.run(next, iterator)
+                except StopIteration:
+                    return
+                yield chunk
 
-        return contextual_response()
+        def close_response():
+            close = getattr(response, "close", None)
+            if close:
+                context.run(close)
+
+        return _ClosingIterator(contextual_response(), close_response)
 
     def _wsgi_app(self, environ, start_response):
         path = environ.get("PATH_INFO", "")
@@ -353,7 +419,11 @@ class MultiviewServer:
         if path.startswith("/internal/realsrc/"):
             if deny := self._loopback_only(loopback, start_response):
                 return deny
-            return self._serve_realsrc(path[len("/internal/realsrc/"):], start_response)
+            raw_id = path[len("/internal/realsrc/"):]
+            token = parse_qs(environ.get("QUERY_STRING", "")).get("worker", [None])[0]
+            if token is not None:
+                return self._serve_worker_source(raw_id, token, start_response)
+            return self._serve_realsrc(raw_id, start_response)
 
         dash_path = _normalized_dash_path()
         is_dash_path = path == dash_path or path.startswith(dash_path + "/") or path.startswith("/api/")
@@ -410,16 +480,76 @@ class MultiviewServer:
         return [b"Not Found\n"]
 
     def _serve_stream(self, layout_id: str, start_response):
+        retry = self._retry_after(layout_id)
+        if retry:
+            return self._stream_unavailable(start_response, "Layout is cooling down after worker failures", retry)
+        if layout_id in self._layout_workers:
+            return self._stream_unavailable(start_response, "Layout already has a starting or active worker", 1)
+
+        # This server runs on one gevent hub. Reserve before any ORM, pipe, or
+        # network operation can yield to another request for the same layout.
+        token = uuid.uuid4().hex
+        self._layout_workers[layout_id] = token
+        self._worker_sources[token] = set()
+        handed_off = False
+        try:
+            response, proc = self._launch_stream(layout_id, token, start_response)
+            handed_off = proc is not None
+            return response
+        finally:
+            if not handed_off:
+                self._release_layout(layout_id, token)
+
+    def _stream_unavailable(self, start_response, reason, retry):
+        start_response("503 Service Unavailable", [
+            ("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
+            ("Retry-After", str(retry)),
+        ])
+        return [(f"{reason}. Retry in {retry}s; see Multiview worker logs.\n").encode()]
+
+    def _retry_after(self, layout_id):
+        state = self._layout_failures.get(layout_id)
+        return max(0, math.ceil(state[1] - time.monotonic())) if state else 0
+
+    def _record_worker_failure(self, layout_id):
+        failures = min(CIRCUIT_FAILURES, self._layout_failures.get(layout_id, (0, 0))[0] + 1)
+        delay = (CIRCUIT_COOLDOWN_SECONDS if failures >= CIRCUIT_FAILURES
+                 else FAILURE_BACKOFF_SECONDS * 2 ** (failures - 1))
+        self._layout_failures[layout_id] = (failures, time.monotonic() + delay)
+        logger.warning("Multiview layout %s failed (%s consecutive failures); retry blocked for %ss",
+                       layout_id, failures, delay)
+        return delay
+
+    def _release_layout(self, layout_id, token):
+        self._close_worker_sources(token)
+        if self._layout_workers.get(layout_id) == token:
+            self._layout_workers.pop(layout_id, None)
+
+    def _close_worker_sources(self, token):
+        # Remove the token before yielding so late HTTP requests cannot join
+        # while existing source generators run their client-removal finally blocks.
+        sources = self._worker_sources.pop(token, set())
+        if not sources:
+            return
+        import gevent
+
+        for source in sources:
+            source.kill(block=False)
+        gevent.joinall(list(sources), timeout=1)
+        if any(not source.ready() for source in sources):
+            logger.warning("Multiview worker %s still has tile requests finishing cleanup", token)
+
+    def _launch_stream(self, layout_id, token, start_response):
         logger.debug(f"Stream request: layout {layout_id}")
         try:
             tiles, layout, audio_source = self._resolve_layout(layout_id)
         except LookupError as e:
             start_response("404 Not Found", [("Content-Type", "text/plain")])
-            return [str(e).encode()]
+            return [str(e).encode()], None
         except Exception as e:  # noqa: BLE001
             logger.error(f"Layout {layout_id} error: {e}", exc_info=True)
             start_response("500 Internal Server Error", [("Content-Type", "text/plain")])
-            return [b"error\n"]
+            return [b"error\n"], None
 
         from . import deps as _deps
         arch = _deps.detect_arch()
@@ -428,29 +558,70 @@ class MultiviewServer:
             start_response("503 Service Unavailable", [("Content-Type", "text/plain")])
             return [(f"PyAV media engine not installed for {arch or 'this CPU arch'}. "
                      f"Open the Multiview plugin settings and run the 'Install PyAV' "
-                     f"action, then retry.\n").encode()]
+                     f"action, then retry.\n").encode()], None
 
         settings = _settings()
         cfg = self._worker_config(tiles, layout, audio_source, settings)
-        cmd = [_python_exe(), _WORKER, json.dumps(cfg)]
+        worker_cfg = dict(cfg, tiles=[
+            dict(tile, url=f"{tile['url']}?worker={token}") for tile in cfg["tiles"]
+        ])
+        cmd = [_python_exe(), _WORKER, json.dumps(worker_cfg)]
         logger.debug(f"Starting compositor worker: {len(tiles)} tiles, layout={layout}, "
                      f"audio={audio_source}, {cfg['out_w']}x{cfg['out_h']}@{cfg['fps']}")
 
         import gevent
         env = dict(os.environ, MULTIVIEW_VENDOR_DIR=_deps.arch_dir(arch, self.data_dir))
-        proc = _start_compositor(cmd, env)
-        stderr_gl = gevent.spawn(self._drain_stderr, proc, f"worker-{layout_id}")
-        self._active_procs[proc] = {"n": layout_id, "cfg": cfg}
-        self._active_procs[proc]["reload_monitor"] = gevent.spawn(
-            self._monitor_live_reload, proc, layout_id,
-        )
-
-        start_response("200 OK", [
-            ("Content-Type", "video/mp2t"),
-            ("Cache-Control", "no-cache"),
-            ("X-Accel-Buffering", "no"),
-        ])
-        return self._pump_stdout(proc, f"worker {layout_id}", stderr_gl)
+        proc = None
+        stderr_gl = None
+        ready = False
+        try:
+            with gevent.Timeout(STARTUP_TIMEOUT, _StartupFailure("Worker startup timed out")):
+                proc = _start_compositor(cmd, env)
+                info = {"n": layout_id, "cfg": cfg, "token": token,
+                        "stderr_tail": deque(maxlen=30),
+                        "process_group": proc.pid}
+                self._active_procs[proc] = info
+                stderr_gl = gevent.spawn(self._drain_stderr, proc, f"worker-{layout_id}")
+                info["stderr_gl"] = stderr_gl
+                # A few complete TS packets distinguish actual encoder output
+                # from an empty success or an accidental text/error response.
+                first = bytearray()
+                required = 188 * STARTUP_PACKETS
+                while len(first) < required:
+                    chunk = proc.stdout.read(required - len(first))
+                    if not chunk:
+                        raise _StartupFailure("Worker output ended during startup")
+                    first.extend(chunk)
+                if any(first[i] != 0x47 for i in range(0, required, 188)):
+                    raise _StartupFailure("Worker produced invalid MPEG-TS during startup")
+            info["started_at"] = time.monotonic()
+            info["reload_monitor"] = gevent.spawn(self._monitor_live_reload, proc, layout_id)
+            ready = True
+            start_response("200 OK", [
+                ("Content-Type", "video/mp2t"), ("Cache-Control", "no-cache"),
+                ("X-Accel-Buffering", "no"),
+            ])
+            response = _ClosingIterator(
+                self._pump_stdout(proc, f"worker {layout_id}", stderr_gl, bytes(first)),
+                lambda: self._cleanup_worker(proc, "downstream consumer disconnected"),
+            )
+            return response, proc
+        except Exception as exc:
+            if ready:
+                self._cleanup_worker(proc, "downstream consumer disconnected")
+                raise
+            reason = str(exc) if isinstance(exc, _StartupFailure) else "Worker could not start"
+            if not isinstance(exc, _StartupFailure):
+                logger.exception("Multiview layout %s could not start", layout_id)
+            intentional = proc is not None and self._active_procs.get(proc, {}).get("intentional_stop")
+            if proc is not None:
+                self._cleanup_worker(proc, reason)
+            retry = 1 if intentional else self._record_worker_failure(layout_id)
+            return self._stream_unavailable(start_response, reason, retry), None
+        except BaseException:
+            if proc is not None:
+                self._cleanup_worker(proc, "startup request cancelled")
+            raise
 
     def _worker_config(self, tiles, layout, audio_source, settings) -> dict:
         out_w, out_h = _parse_resolution(settings)
@@ -620,6 +791,7 @@ class MultiviewServer:
             settings = _settings()
             if layout_id not in settings.get("multiview_order", []):
                 logger.info("Live reload stopping removed layout %s", layout_id)
+                info["intentional_stop"] = True
                 proc.kill()
                 return True
 
@@ -648,6 +820,7 @@ class MultiviewServer:
 
             if desired_signature != current_signature:
                 logger.info("Live reload restarting changed layout %s", layout_id)
+                info["intentional_stop"] = True
                 proc.kill()
                 return True
         except Exception as e:  # noqa: BLE001
@@ -662,6 +835,7 @@ class MultiviewServer:
             logger.info("Multiview: stopping %d active stream worker(s) on request", len(procs))
         for proc in procs:
             try:
+                self._active_procs[proc]["intentional_stop"] = True
                 proc.kill()
             except Exception:
                 pass
@@ -673,6 +847,7 @@ class MultiviewServer:
             logger.info("Multiview: stopping %d active worker(s) for layout %s on request", len(to_kill), n)
         for proc in to_kill:
             try:
+                self._active_procs[proc]["intentional_stop"] = True
                 proc.kill()
             except Exception:
                 pass
@@ -692,9 +867,12 @@ class MultiviewServer:
                     pass
         return sent
 
-    def _pump_stdout(self, proc, label: str, stderr_gl=None):
+    def _pump_stdout(self, proc, label: str, stderr_gl=None, first=None):
         end_reason = "worker output ended"
+        failed = True
         try:
+            if first:
+                yield first
             while True:
                 chunk = proc.stdout.read(CHUNK_SIZE)
                 if not chunk:
@@ -702,41 +880,91 @@ class MultiviewServer:
                 yield chunk
         except GeneratorExit:
             end_reason = "downstream consumer disconnected"
+            failed = False
             raise
         except Exception as e:  # noqa: BLE001
             end_reason = f"output read failed: {e}"
             raise
         finally:
-            logger.info("Multiview %s ended: %s (worker returncode=%s)",
-                        label, end_reason, proc.poll())
-            info = self._active_procs.pop(proc, None)
-            reload_monitor = info.get("reload_monitor") if info else None
-            if reload_monitor is not None:
-                try:
-                    reload_monitor.kill(block=False)
-                except Exception:
-                    pass
+            info = self._active_procs.get(proc)
+            if info and "started_at" in info:
+                if time.monotonic() - info["started_at"] >= STABLE_STREAM_SECONDS:
+                    self._layout_failures.pop(info["n"], None)
+                elif failed and not info.get("intentional_stop"):
+                    self._record_worker_failure(info["n"])
+            self._cleanup_worker(proc, end_reason, label, stderr_gl)
+
+    def _cleanup_worker(self, proc, reason, label=None, stderr_gl=None):
+        """Reap before logging and allow final stderr to drain before closing it."""
+        import gevent
+
+        info = self._active_procs.get(proc)
+        if info is None or info.get("cleaning"):
+            return
+        info["cleaning"] = True
+        label = label or f"worker {info['n']}"
+        stderr_gl = stderr_gl or info.get("stderr_gl")
+        token = info.get("token")
+        killed = False
+        returncode = None
+        exit_before_kill = None
+        try:
+            monitor = info.get("reload_monitor")
+            if monitor is not None:
+                monitor.kill(block=False)
             try:
                 proc.stdin.close()
             except Exception:
                 pass
-            try:
+            returncode = gevent.get_hub().threadpool.apply(
+                _wait_compositor, (proc, EXIT_GRACE_SECONDS),
+            )
+            exit_before_kill = returncode
+            if returncode is None:
+                killed = True
                 proc.kill()
-                import gevent
-                gevent.get_hub().threadpool.apply(proc.wait)
-            except Exception:
-                pass
+                returncode = gevent.get_hub().threadpool.apply(
+                    _wait_compositor, (proc, KILL_WAIT_SECONDS),
+                )
+                if returncode is None:
+                    logger.error("Multiview %s did not exit after kill", label)
             if stderr_gl is not None:
+                stderr_gl.join(timeout=STDERR_DRAIN_SECONDS)
+        except Exception:
+            logger.exception("Multiview %s cleanup failed", label)
+        finally:
+            # The encoder inherits the worker's session. A killed Python worker
+            # cannot run its encoder cleanup, so reap its process group too.
+            group = info.get("process_group")
+            if isinstance(group, int) and group > 0:
                 try:
-                    stderr_gl.kill(block=False)
-                except Exception:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
                     pass
+                except OSError:
+                    logger.exception("Multiview %s could not stop encoder process group", label)
+            if returncode is None and isinstance(group, int) and group > 0:
+                try:
+                    returncode = gevent.get_hub().threadpool.apply(
+                        _wait_compositor, (proc, KILL_WAIT_SECONDS),
+                    )
+                except Exception:
+                    logger.exception("Multiview %s could not reap worker", label)
+            self._close_worker_sources(token)
+            if stderr_gl is not None:
+                stderr_gl.kill(block=False)
             for pipe in (proc.stdout, proc.stderr):
                 try:
                     pipe.close()
                 except Exception:
                     pass
-            logger.debug(f"{label} ended, worker killed")
+            logger.info("Multiview %s ended: %s (exit_before_kill=%s, final_returncode=%s, killed=%s)",
+                        label, reason, exit_before_kill, returncode, killed)
+            tail = info.get("stderr_tail")
+            if tail and reason != "downstream consumer disconnected" and not info.get("intentional_stop"):
+                logger.warning("Multiview %s final stderr: %s", label, "\n".join(tail))
+            self._active_procs.pop(proc, None)
+            self._release_layout(info["n"], token)
 
     def _drain_stderr(self, proc, label: str):
         traceback_active = False
@@ -744,6 +972,9 @@ class MultiviewServer:
             for raw in proc.stderr:
                 line = raw.decode("utf-8", errors="replace").rstrip()
                 if line:
+                    info = self._active_procs.get(proc)
+                    if info is not None and "stderr_tail" in info:
+                        info["stderr_tail"].append(line[-2048:])
                     if line.startswith("[mvworker] DIAGNOSTIC "):
                         try:
                             result = json.loads(line[len("[mvworker] DIAGNOSTIC "):])
@@ -769,6 +1000,21 @@ class MultiviewServer:
                         logger.debug(message)
         except Exception:
             pass
+
+    def _serve_worker_source(self, raw_id, token, start_response):
+        import gevent
+
+        sources = self._worker_sources.get(token)
+        if sources is None:
+            return self._stream_unavailable(start_response, "Worker is no longer active", 1)
+        request = gevent.getcurrent()
+        sources.add(request)
+        try:
+            response = self._serve_realsrc(raw_id, start_response)
+        except BaseException:
+            sources.discard(request)
+            raise
+        return _ClosingIterator(response, lambda: sources.discard(request))
 
     def _serve_realsrc(self, raw_id: str, start_response):
         channel_uuid = _dispatcharr.resolve_channel_uuid(raw_id)
@@ -798,19 +1044,26 @@ class MultiviewServer:
                 else:
                     start_response("503 Service Unavailable", [("Content-Type", "text/plain")])
                     return [b"Channel not ready\n"]
+            except BaseException:
+                gen.close()
+                raise
 
-        start_response("200 OK", [
-            ("Content-Type", "video/mp2t"),
-            ("Cache-Control", "no-cache"),
-            ("X-Accel-Buffering", "no"),
-        ])
+        try:
+            start_response("200 OK", [
+                ("Content-Type", "video/mp2t"),
+                ("Cache-Control", "no-cache"),
+                ("X-Accel-Buffering", "no"),
+            ])
+        except BaseException:
+            gen.close()
+            raise
         def _body():
             try:
                 yield first
                 yield from gen
             finally:
                 gen.close()
-        return _body()
+        return _ClosingIterator(_body(), gen.close)
 
     # --------------------------------------------------------------- helpers
 

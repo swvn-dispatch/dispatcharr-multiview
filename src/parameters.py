@@ -4,6 +4,7 @@ import glob
 import subprocess
 import sys
 from fractions import Fraction
+from functools import lru_cache
 
 try:
     from .config import ENCODER_PRESETS
@@ -58,6 +59,21 @@ def validate_encoder(encoder: str) -> None:
     if encoder in _checks and not _encoder_available(encoder):
         name, hint = _checks[encoder]
         sys.exit(f"{encoder} selected but ffmpeg reports no {name} encoder -- {hint}")
+
+
+@lru_cache(maxsize=1)
+def _input_queue_supported() -> bool:
+    """Probe the input option, which was removed in FFmpeg 9."""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error",
+             "-thread_queue_size", "8", "-f", "lavfi", "-i", "color=s=16x16:r=1",
+             "-frames:v", "1", "-f", "null", "-"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def gpu_compositor(cfg: dict) -> "dict | None":
@@ -159,20 +175,29 @@ def build_encoder_cmd(cfg, out_w, out_h, audio_read, video_inputs=None, composit
     # Cap muxer/filter threads so it doesn't grab every core and starve
     # the PyAV decoders (3x 1080p60 decode already loads the box).
     cmd += ["-threads", str(cfg.get("enc_threads", 4))]
+    input_queues = _input_queue_supported()
     if video_inputs:
         for fd, w, h in video_inputs:
             cmd += ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
-                    "-r", cfg["fps"], "-thread_queue_size", "8", "-i", f"pipe:{fd}"]
+                    "-r", cfg["fps"]]
+            if input_queues:
+                cmd += ["-thread_queue_size", "8"]
+            cmd += ["-i", f"pipe:{fd}"]
         if compositor["name"] == "cuda":
             # CUDA has overlay but no xstack equivalent. A generated black
             # canvas is the base for ordered tile overlays.
             cmd += ["-f", "lavfi", "-i", f"color=black:s={out_w}x{out_h}:r={cfg['fps']}"]
     else:
         cmd += ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{out_w}x{out_h}",
-                "-r", cfg["fps"], "-thread_queue_size", "512", "-i", "pipe:0"]
+                "-r", cfg["fps"]]
+        if input_queues:
+            cmd += ["-thread_queue_size", "512"]
+        cmd += ["-i", "pipe:0"]
     for r in audio_read:
-        cmd += ["-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2",
-                "-thread_queue_size", "512", "-i", f"pipe:{r}"]
+        cmd += ["-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2"]
+        if input_queues:
+            cmd += ["-thread_queue_size", "512"]
+        cmd += ["-i", f"pipe:{r}"]
     if video_inputs:
         graph = _gpu_filtergraph(video_inputs, cfg["tiles"], out_w, out_h, compositor)
         cmd += ["-filter_complex", graph, "-map", "[mvout]"]

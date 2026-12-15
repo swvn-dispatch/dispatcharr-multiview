@@ -104,6 +104,31 @@ finally:
                                 text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_startup_and_cleanup_in_monkey_patched_native_service_thread(self):
+        script = '''
+from gevent import monkey
+monkey.patch_all()
+import io, sys, unittest
+from gevent.threadpool import ThreadPool
+sys.path.insert(0, "tests")
+from test_worker_startup import WorkerStartupTests
+
+def run():
+    output = io.StringIO()
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(WorkerStartupTests)
+    result = unittest.TextTestRunner(stream=output).run(suite)
+    assert result.wasSuccessful(), output.getvalue()
+
+pool = ThreadPool(1)
+try:
+    pool.apply(run)
+finally:
+    pool.kill()
+'''
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
