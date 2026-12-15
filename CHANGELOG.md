@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [v0.7.1](https://github.com/swvn-dispatch/dispatcharr-multiview/releases/tag/v0.7.1) - 2026-12-15
+
+### Fixed
+
+- Fixed multiview streams failing to start with FFmpeg 9.
+- Improved handling of failed or stalled stream startups, including limiting repeated retries and reporting startup errors.
+- Cleaned up source connections and encoder processes when a multiview stops or fails.
+
 ## [v0.7.0](https://github.com/swvn-dispatch/dispatcharr-multiview/releases/tag/v0.7.0) - 2026-11-18
 
 ### Added
