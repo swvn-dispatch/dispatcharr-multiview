@@ -10,6 +10,16 @@ import unittest
 from src import server
 
 
+class StandaloneCompositorImportsTests(unittest.TestCase):
+    def test_parameters_import_from_standalone_worker_directory(self):
+        src_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "src")
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", "import parameters; assert parameters.ENCODER_PRESETS"],
+            cwd=src_dir, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 @unittest.skipUnless(importlib.util.find_spec("gevent"), "gevent is not installed")
 class CompositorLaunchTests(unittest.TestCase):
     def test_worker_pipes_and_wait_in_non_main_thread(self):

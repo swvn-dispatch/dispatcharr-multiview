@@ -670,18 +670,19 @@ def _build_warnings_fields(settings: dict, data_dir=None) -> list:
     """Return warning info fields for the settings page. Empty list = no warnings = section hidden."""
     warnings = []
 
-    from . import dispatcharr as _dispatcharr
-    if _dispatcharr.loopback_stream_access() is False:
-        warnings.append({
-            "id": "_warn_stream_loopback",
-            "label": "Network: local streaming access blocked",
-            "type": "info",
-            "description": (
-                "Multiview source channels require local streaming access. Add "
-                "127.0.0.1/32 to Streaming Access in Dispatcharr Settings > Network "
-                "Access, then reload the plugin to re-check this warning."
-            ),
-        })
+    if __package__:
+        from . import dispatcharr as _dispatcharr
+        if _dispatcharr.loopback_stream_access() is False:
+            warnings.append({
+                "id": "_warn_stream_loopback",
+                "label": "Network: local streaming access blocked",
+                "type": "info",
+                "description": (
+                    "Multiview source channels require local streaming access. Add "
+                    "127.0.0.1/32 to Streaming Access in Dispatcharr Settings > Network "
+                    "Access, then reload the plugin to re-check this warning."
+                ),
+            })
 
     try:
         from . import deps as _deps
