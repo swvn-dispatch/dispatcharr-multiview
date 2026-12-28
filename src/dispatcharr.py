@@ -38,14 +38,12 @@ def resolve_channel_uuid(value) -> "str | None":
         return None
 
 
-class _StreamConnection(http.client.HTTPConnection):
-    """Use gevent sockets even when the service runs in an unpatched process."""
-
-    def connect(self):
-        from gevent import socket
-        self.sock = socket.create_connection(
-            (self.host, self.port), self.timeout, self.source_address
-        )
+def _stream_connection(host, port, timeout):
+    """Use a cooperative socket without subclassing the sandbox-wrapped constructor."""
+    from gevent import socket
+    connection = http.client.HTTPConnection(host, port, timeout=timeout)
+    connection._create_connection = socket.create_connection
+    return connection
 
 
 def live_stream(channel_id):
@@ -59,7 +57,7 @@ def live_stream(channel_id):
         logger.warning("multiview: invalid DISPATCHARR_PORT; using 9191")
         port = 9191
 
-    connection = _StreamConnection("127.0.0.1", port, timeout=STREAM_TIMEOUT)
+    connection = _stream_connection("127.0.0.1", port, timeout=STREAM_TIMEOUT)
     response = None
     try:
         connection.request(

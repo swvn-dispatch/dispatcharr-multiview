@@ -1,6 +1,7 @@
 """Tests for Dispatcharr channel streaming without a Django installation."""
 
 import http.client
+import builtins
 import os
 import sys
 import types
@@ -48,7 +49,7 @@ class LiveStreamTests(unittest.TestCase):
         self.connection = Mock()
         self.connection.getresponse.return_value = self.response
         connection_patch = patch.object(
-            dispatcharr, "_StreamConnection", return_value=self.connection
+            dispatcharr, "_stream_connection", return_value=self.connection
         )
         self.connection_factory = connection_patch.start()
         self.addCleanup(connection_patch.stop)
@@ -135,11 +136,14 @@ class LiveStreamSocketTests(unittest.TestCase):
         listener = WSGIServer(("127.0.0.1", 0), app, log=None)
         listener.start()
         stream = None
+        constructor = http.client.HTTPConnection
         try:
-            with patch.dict(os.environ, {"DISPATCHARR_PORT": str(listener.server_port)}):
+            with (patch.dict(os.environ, {"DISPATCHARR_PORT": str(listener.server_port)}),
+                  patch.object(http.client, "HTTPConnection", wraps=constructor) as guarded):
                 stream = dispatcharr.live_stream("channel")
                 with gevent.Timeout(2):
                     self.assertEqual(next(stream), b"tile")
+                guarded.assert_called_once()
                 self.assertEqual(
                     requests, [("/proxy/ts/stream/channel", "output_format=mpegts")]
                 )
@@ -147,3 +151,24 @@ class LiveStreamSocketTests(unittest.TestCase):
             if stream is not None:
                 stream.close()
             listener.stop(timeout=0)
+
+
+class SandboxImportTests(unittest.TestCase):
+    def test_module_loads_when_http_connection_is_guarded_function(self):
+        original_import = builtins.__import__
+        http_proxy = types.ModuleType("http")
+        client_proxy = types.ModuleType("http.client")
+        client_proxy.HTTPConnection = lambda *args, **kwargs: http.client.HTTPConnection(*args, **kwargs)
+        client_proxy.HTTPException = http.client.HTTPException
+        http_proxy.client = client_proxy
+
+        def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "http.client" and level == 0:
+                return client_proxy if fromlist else http_proxy
+            return original_import(name, globals, locals, fromlist, level)
+
+        module = types.ModuleType("sandboxed_dispatcharr_test")
+        module.__builtins__ = dict(vars(builtins), __import__=guarded_import)
+        with open(dispatcharr.__file__, encoding="utf-8") as source:
+            exec(compile(source.read(), dispatcharr.__file__, "exec"), module.__dict__)
+        self.assertTrue(callable(module.live_stream))
