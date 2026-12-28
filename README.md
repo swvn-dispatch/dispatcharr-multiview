@@ -46,8 +46,12 @@ Each `/stream/{n}` request spawns a dedicated Python worker process with no geve
 
 - Each source channel is decoded in its own thread using PyAV. Frames are scaled and selected against a source-PTS clock at the configured output frame rate.
 - Software profiles composite tile frames onto a numpy YUV420p canvas. Hardware profiles automatically use matching FFmpeg CUDA, QSV, or VAAPI composition filters when available, then encode CBR MPEG-TS for the plugin's gevent server to stream.
-- Source channels are fetched through Dispatcharr's internal live proxy so they appear in stream stats and respect stream profiles.
+- Source channels are fetched through Dispatcharr's local streaming endpoint so a stream-serving worker manages ownership and cleanup. They appear in stream stats and respect stream profiles. Dispatcharr's client buffer settings control the starting position and recovery. The local request must be permitted by Dispatcharr's stream network access rules. Redirect-mode source channels are not supported.
 - A per-channel PTS rate limiter ensures playback stays at realtime regardless of how fast the host machine or source proxy delivers packets. Audio is aligned to the video PTS clock at startup and the audio buffer is flushed on reconnect to keep lip-sync stable.
+
+### Network access for source channels
+
+Multiview requests source channels from Dispatcharr at `127.0.0.1` on `DISPATCHARR_PORT` (default `9191`). The default Streaming Access policy permits this. If you restrict the allowlist, add `127.0.0.1/32` under **Settings > Network Access > Streaming Access** without removing your existing allowed networks. Multiview does not change network settings. Its settings page warns when Dispatcharr's configured policy blocks loopback; reload the plugin to refresh the warning. A 403 in the Multiview logs can also indicate a blocked local request. Custom proxy configurations may require additional troubleshooting.
 
 ### Startup failures
 

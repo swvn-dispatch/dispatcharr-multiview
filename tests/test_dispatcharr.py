@@ -1,111 +1,149 @@
-"""Tests for Dispatcharr live-proxy adapters that need no Django setup."""
+"""Tests for Dispatcharr channel streaming without a Django installation."""
 
-import unittest
+import http.client
+import os
 import sys
 import types
+import unittest
 from unittest.mock import Mock, patch
 
 from src import dispatcharr
-from src.dispatcharr import RECOVERY_BEHIND_CHUNKS, _LiveEdgeRecoveryBuffer
+from src.config import _build_warnings_fields
 
 
-class _Buffer:
-    def __init__(self, index):
-        self.index = index
-        self.oldest_calls = []
+class LoopbackAccessTests(unittest.TestCase):
+    def test_checks_dispatcharr_policy_with_loopback_peer(self):
+        for allowed in (True, False):
+            with self.subTest(allowed=allowed):
+                policy = Mock(return_value=allowed)
+                package = types.ModuleType("dispatcharr")
+                utils = types.ModuleType("dispatcharr.utils")
+                utils.network_access_allowed = policy
+                with patch.dict(sys.modules, {"dispatcharr": package, "dispatcharr.utils": utils}):
+                    self.assertIs(dispatcharr.loopback_stream_access(), allowed)
+                request, key = policy.call_args.args
+                self.assertEqual(request.META, {"REMOTE_ADDR": "127.0.0.1"})
+                self.assertEqual(key, "STREAMS")
 
-    def find_oldest_available_chunk(self, local_index):
-        self.oldest_calls.append(local_index)
-        return 12
+    def test_unavailable_policy_is_unknown_not_blocked(self):
+        with patch.dict(sys.modules, {"dispatcharr.utils": None}):
+            self.assertIsNone(dispatcharr.loopback_stream_access())
 
-
-class LiveEdgeRecoveryBufferTests(unittest.TestCase):
-    def test_expired_multiview_cursor_rebases_behind_live_head(self):
-        buffer = _Buffer(index=100)
-
-        with self.assertLogs("src.dispatcharr", level="WARNING"):
-            index = _LiveEdgeRecoveryBuffer(buffer, "channel").find_oldest_available_chunk(42)
-
-        self.assertEqual(index, 100 - RECOVERY_BEHIND_CHUNKS)
-        self.assertEqual(buffer.oldest_calls, [])
-
-    def test_recovery_index_does_not_become_negative(self):
-        buffer = _Buffer(index=2)
-
-        with self.assertLogs("src.dispatcharr", level="WARNING"):
-            index = _LiveEdgeRecoveryBuffer(buffer, "channel").find_oldest_available_chunk(1)
-
-        self.assertEqual(index, 0)
-
-    def test_nonexpired_cursor_delegates_to_dispatcharr(self):
-        buffer = _Buffer(index=42)
-
-        index = _LiveEdgeRecoveryBuffer(buffer, "channel").find_oldest_available_chunk(42)
-
-        self.assertEqual(index, 12)
-        self.assertEqual(buffer.oldest_calls, [42])
+    def test_settings_warning_only_when_policy_denies_loopback(self):
+        for access in (True, False, None):
+            with self.subTest(access=access), patch.object(
+                dispatcharr, "loopback_stream_access", return_value=access
+            ):
+                warnings = _build_warnings_fields({})
+                matches = [field for field in warnings if field["id"] == "_warn_stream_loopback"]
+                self.assertEqual(bool(matches), access is False)
+                if matches:
+                    self.assertIn("127.0.0.1/32", matches[0]["description"])
 
 
-class LiveClientCleanupTests(unittest.TestCase):
+class LiveStreamTests(unittest.TestCase):
     def setUp(self):
-        self.manager = Mock()
-        self.proxy = Mock(client_managers={"channel": self.manager})
-        self.generator = Mock(return_value=iter([b"tile"]))
-        generate = self.generator
+        self.response = Mock(status=200)
+        self.response.read1.side_effect = [b"tile", b""]
+        self.connection = Mock()
+        self.connection.getresponse.return_value = self.response
+        connection_patch = patch.object(
+            dispatcharr, "_StreamConnection", return_value=self.connection
+        )
+        self.connection_factory = connection_patch.start()
+        self.addCleanup(connection_patch.stop)
 
-        class StreamGenerator:
-            def __init__(self, *args, **kwargs):
-                self.args = args
+    def test_streams_through_dispatcharr_and_closes_connection(self):
+        with patch.dict("os.environ", {"DISPATCHARR_PORT": "8080"}):
+            self.assertEqual(list(dispatcharr.live_stream("channel")), [b"tile"])
 
-            def generate(self):
-                return generate()
+        self.connection_factory.assert_called_once_with("127.0.0.1", 8080, timeout=30)
+        self.connection.request.assert_called_once_with(
+            "GET", "/proxy/ts/stream/channel?output_format=mpegts",
+            headers={"User-Agent": "multiview-plugin"},
+        )
+        self.response.close.assert_called_once()
+        self.connection.close.assert_called_once()
 
-        self.base = StreamGenerator
-        attrs = {
-            "apps.proxy.live_proxy.server": {"ProxyServer": Mock(get_instance=Mock(return_value=self.proxy))},
-            "apps.proxy.live_proxy.services.channel_service": {"ChannelService": Mock()},
-            "apps.proxy.live_proxy.url_utils": {"get_stream_info_for_switch": Mock()},
-            "apps.proxy.live_proxy.output.ts.generator": {"StreamGenerator": StreamGenerator},
-        }
-        modules = {}
-        for name, values in attrs.items():
-            parts = name.split(".")
-            for i in range(1, len(parts) + 1):
-                parent = ".".join(parts[:i])
-                modules.setdefault(parent, types.ModuleType(parent))
-            modules[name].__dict__.update(values)
-        module_patch = patch.dict(sys.modules, modules)
-        module_patch.start()
-        self.addCleanup(module_patch.stop)
-
-    def test_constructor_failure_removes_registered_client(self):
-        with patch.object(self.base, "__init__", side_effect=RuntimeError("constructor failed")):
-            with self.assertRaisesRegex(RuntimeError, "constructor failed"):
-                next(dispatcharr.live_stream("channel"))
-        self.manager.add_client.assert_called_once()
-        self.manager.remove_client.assert_called_once_with(self.manager.add_client.call_args.args[0])
-
-    def test_cancellation_during_buffer_lookup_removes_registered_client(self):
-        class Cancelled(BaseException):
-            pass
-
-        self.proxy.get_buffer.side_effect = Cancelled()
-        with self.assertRaises(Cancelled):
-            next(dispatcharr.live_stream("channel"))
-        self.manager.remove_client.assert_called_once_with(self.manager.add_client.call_args.args[0])
-
-    def test_closing_active_source_closes_generator_and_removes_client(self):
-        closed = []
-
-        def source():
-            try:
-                yield b"tile"
-            finally:
-                closed.append(True)
-
-        self.generator.side_effect = source
+    def test_close_after_first_chunk_closes_upstream(self):
         stream = dispatcharr.live_stream("channel")
         self.assertEqual(next(stream), b"tile")
         stream.close()
-        self.assertEqual(closed, [True])
-        self.manager.remove_client.assert_called_once_with(self.manager.add_client.call_args.args[0])
+        self.response.close.assert_called_once()
+        self.connection.close.assert_called_once()
+
+    def test_non_success_and_redirect_do_not_stream_or_follow_location(self):
+        for status in (302, 403, 503):
+            with self.subTest(status=status):
+                self.response.status = status
+                with self.assertLogs("src.dispatcharr", level="WARNING"):
+                    self.assertEqual(list(dispatcharr.live_stream("channel")), [])
+        self.response.read1.assert_not_called()
+        self.assertEqual(self.connection.close.call_count, 3)
+
+    def test_forbidden_logs_network_access_guidance(self):
+        self.response.status = 403
+        with self.assertLogs("src.dispatcharr", level="WARNING") as logs:
+            self.assertEqual(list(dispatcharr.live_stream("channel")), [])
+        self.assertIn("127.0.0.1/32", logs.output[0])
+
+    def test_connection_failure_closes_connection(self):
+        self.connection.getresponse.side_effect = http.client.HTTPException("failed")
+        with self.assertLogs("src.dispatcharr", level="WARNING"):
+            self.assertEqual(list(dispatcharr.live_stream("channel")), [])
+        self.connection.close.assert_called_once()
+
+    def test_read_failure_closes_response_and_connection(self):
+        self.response.read1.side_effect = OSError("read failed")
+        with self.assertLogs("src.dispatcharr", level="WARNING"):
+            self.assertEqual(list(dispatcharr.live_stream("channel")), [])
+        self.response.close.assert_called_once()
+        self.connection.close.assert_called_once()
+
+    def test_cancellation_during_connect_closes_connection(self):
+        class Cancelled(BaseException):
+            pass
+
+        self.connection.request.side_effect = Cancelled()
+        with self.assertRaises(Cancelled):
+            next(dispatcharr.live_stream("channel"))
+        self.connection.close.assert_called_once()
+
+    def test_invalid_port_falls_back_to_default(self):
+        with patch.dict("os.environ", {"DISPATCHARR_PORT": "invalid"}):
+            with self.assertLogs("src.dispatcharr", level="WARNING"):
+                list(dispatcharr.live_stream("channel"))
+        self.connection_factory.assert_called_once_with("127.0.0.1", 9191, timeout=30)
+
+
+class LiveStreamSocketTests(unittest.TestCase):
+    def test_unpatched_process_streams_without_blocking_gevent_hub(self):
+        try:
+            import gevent
+            from gevent.pywsgi import WSGIServer
+        except ImportError:
+            self.skipTest("gevent is not installed")
+
+        requests = []
+
+        def app(environ, start_response):
+            requests.append((environ["PATH_INFO"], environ["QUERY_STRING"]))
+            start_response("200 OK", [("Content-Type", "video/mp2t")])
+            yield b"tile"
+            gevent.sleep(60)
+
+        listener = WSGIServer(("127.0.0.1", 0), app, log=None)
+        listener.start()
+        stream = None
+        try:
+            with patch.dict(os.environ, {"DISPATCHARR_PORT": str(listener.server_port)}):
+                stream = dispatcharr.live_stream("channel")
+                with gevent.Timeout(2):
+                    self.assertEqual(next(stream), b"tile")
+                self.assertEqual(
+                    requests, [("/proxy/ts/stream/channel", "output_format=mpegts")]
+                )
+        finally:
+            if stream is not None:
+                stream.close()
+            listener.stop(timeout=0)
