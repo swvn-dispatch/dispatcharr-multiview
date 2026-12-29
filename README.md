@@ -122,4 +122,5 @@ With a hardware encoder selected, PyAV also attempts hardware source decoding wh
 
 - 4 channels per layout is the recommended maximum; higher counts may not initialise reliably on all hardware.
 - Tiles show a channel logo on a black background while the source is connecting or reconnecting. The logo is pulled from Dispatcharr's channel record.
+- If a tile's presentation queue stays full while decoded frames are discarded and no frames are displayed, Multiview requests a tile reconnect. This resets its video and audio timing through the normal recovery path and may briefly interrupt that tile.
 - EPG categories are comma-separated tags (e.g. `Sports, News`) written to the XMLTV `<category>` field. EPG apps use these for colour coding.

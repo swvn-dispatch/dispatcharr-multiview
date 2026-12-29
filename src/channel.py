@@ -51,6 +51,7 @@ RECONNECT_MAX     = 60.0  # cap on per-retry delay
 AUDIO_RATE = 48000
 AUDIO_LAYOUT = "stereo"
 VIDEO_QUEUE_FRAMES = 120
+VIDEO_QUEUE_STALL_SECS = 1.0
 AUDIO_RECOVERY_FADE_SECS = 0.15
 
 # Tolerate flaky IPTV (skip corrupt packets, ignore decode errors, generous
@@ -175,6 +176,10 @@ class Channel:
         # decouples that deterministic choice from decoder-thread wake timing.
         self.vlock = threading.Lock()
         self.vframes = collections.deque(maxlen=VIDEO_QUEUE_FRAMES)
+        self._video_queue_overflows = 0
+        self._queue_stall_since = None
+        self._queue_stall_overflows = 0
+        self._queue_reconnect_requested = False
         self.presentation_stats = None
         self.display = self.fallback
         # Video presentation has its own anchor. It must be reset after a
@@ -298,6 +303,10 @@ class Channel:
                         "connection_opened" if reason == "connection opened" else "recovery")
                 self.presentation_stats.event(kind, time.monotonic())
             self.vframes.clear()
+            self._video_queue_overflows = 0
+            self._queue_stall_since = None
+            self._queue_stall_overflows = 0
+            self._queue_reconnect_requested = False
             self.present_pts = None
             self.present_wall = None
             if not retain_frame:
@@ -447,6 +456,8 @@ class Channel:
                                         if self.presentation_stats is not None and self.present_pts is not None:
                                             target = anchored_pts(self.present_pts, self.present_wall, time.monotonic())
                                             self.presentation_stats.enqueue_lead(pts_s - target)
+                                        if len(self.vframes) == self.vframes.maxlen:
+                                            self._video_queue_overflows += 1
                                         self.vframes.append((pts_s, tile))
                                     else:
                                         self.display = tile
@@ -498,12 +509,15 @@ class Channel:
 
     def current_at(self, wall_time):
         """Return the newest decoded frame due at *wall_time* by source PTS."""
+        reconnect = False
         with self.vlock:
             if held_frame(self.latest, self.fallback, self.fresh_until, time.monotonic()) is self.fallback:
+                self._queue_stall_since = None
                 if self.presentation_stats is not None:
                     self.presentation_stats.record(fallback=True, queue_depth=len(self.vframes))
                 return self.fallback
             if not self.vframes:
+                self._queue_stall_since = None
                 if self.presentation_stats is not None:
                     self.presentation_stats.record(queue_depth=0)
                 return self.display
@@ -516,10 +530,27 @@ class Channel:
             while self.vframes and self.vframes[0][0] <= target_pts:
                 selected_pts, self.display = self.vframes.popleft()
                 due += 1
+            if not due and len(self.vframes) == self.vframes.maxlen:
+                if self._queue_stall_since is None:
+                    self._queue_stall_since = wall_time
+                    self._queue_stall_overflows = self._video_queue_overflows
+                elif (not self._queue_reconnect_requested
+                      and wall_time - self._queue_stall_since >= VIDEO_QUEUE_STALL_SECS
+                      and self._video_queue_overflows > self._queue_stall_overflows):
+                    self._queue_reconnect_requested = True
+                    reconnect = True
+                    if self.presentation_stats is not None:
+                        self.presentation_stats.event("presentation_stall", time.monotonic())
+            else:
+                self._queue_stall_since = None
             if self.presentation_stats is not None:
                 self.presentation_stats.record(due, target_pts - selected_pts if due else None,
                                                queue_depth=len(self.vframes))
-            return self.display
+            display = self.display
+        if reconnect:
+            log(f"channel {self.name}: presentation queue stalled; requesting reconnect")
+            self.reconnect()
+        return display
 
     def take_presentation_stats(self, continue_sampling=False):
         with self.vlock:

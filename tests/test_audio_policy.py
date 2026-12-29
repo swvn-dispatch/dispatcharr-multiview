@@ -117,6 +117,7 @@ class AudioPolicyTests(unittest.TestCase):
         track.display = track.fallback
         track.fresh_until = 100.0
         track.vframes = deque([(100.0, "new frame")])
+        track._queue_stall_since = None
         track.present_pts = track.present_wall = None
         track.presentation_stats = None
         with patch("src.channel.time.monotonic", return_value=10.0):
