@@ -182,8 +182,6 @@ def main():
     audio_chs = [c for c in channels if c.provides_audio]
     stop = threading.Event()
 
-    for c in channels:
-        threading.Thread(target=c.run, name=f"chan-{c.name}", daemon=True).start()
     output_meter = OutputMeter()
     output_info = {"configured_fps": cfg["fps"], "width": out_w, "height": out_h,
                    "video_encoder": cfg.get("video_encoder", "libx264")}
@@ -229,6 +227,7 @@ def main():
     # Forward the encoder's mpegts to our stdout (read by the plugin's server).
     def pump_out():
         wout = sys.stdout.buffer
+        sources_started = False
         while True:
             b = os.read(enc_out_r, 65536)
             if not b:
@@ -238,6 +237,12 @@ def main():
                 wout.flush()
             except (BrokenPipeError, ValueError):
                 break
+            if not sources_started:
+                # Publish the fallback stream before opening any source. Slow
+                # input connections must not hold up the initial slate.
+                sources_started = True
+                for c in channels:
+                    threading.Thread(target=c.run, name=f"chan-{c.name}", daemon=True).start()
         stop.set()
     threading.Thread(target=pump_out, name="pump-out", daemon=True).start()
 

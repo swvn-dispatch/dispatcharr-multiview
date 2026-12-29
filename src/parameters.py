@@ -178,7 +178,8 @@ def build_encoder_cmd(cfg, out_w, out_h, audio_read, video_inputs=None, composit
     input_queues = _input_queue_supported()
     if video_inputs:
         for fd, w, h in video_inputs:
-            cmd += ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
+            cmd += ["-probesize", "32", "-analyzeduration", "0",
+                    "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}",
                     "-r", cfg["fps"]]
             if input_queues:
                 cmd += ["-thread_queue_size", "8"]
@@ -188,13 +189,15 @@ def build_encoder_cmd(cfg, out_w, out_h, audio_read, video_inputs=None, composit
             # canvas is the base for ordered tile overlays.
             cmd += ["-f", "lavfi", "-i", f"color=black:s={out_w}x{out_h}:r={cfg['fps']}"]
     else:
-        cmd += ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{out_w}x{out_h}",
+        cmd += ["-probesize", "32", "-analyzeduration", "0",
+                "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{out_w}x{out_h}",
                 "-r", cfg["fps"]]
         if input_queues:
             cmd += ["-thread_queue_size", "512"]
         cmd += ["-i", "pipe:0"]
     for r in audio_read:
-        cmd += ["-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2"]
+        cmd += ["-probesize", "32", "-analyzeduration", "0",
+                "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2"]
         if input_queues:
             cmd += ["-thread_queue_size", "512"]
         cmd += ["-i", f"pipe:{r}"]
